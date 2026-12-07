@@ -1,0 +1,1506 @@
+<!doctype html>
+<!-- Generated from index.template.html and component/shared HTML fragments.
+     Rebuild: python3 skills/design-guide/scripts/build_reference.py -->
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="description" content="Component specifications and interactive catalog for the design-guide skill.">
+  <title>Component Reference & System Catalog | Design Guide</title>
+  <link rel="stylesheet" href="shared/tokens.css">
+  <link rel="stylesheet" href="shared/base.css">
+  <link rel="stylesheet" href="shared/page.css">
+  <link rel="stylesheet" href="components/dialogs.css">
+  <link rel="stylesheet" href="components/spotlight.css">
+  <link rel="stylesheet" href="components/buttons.css">
+  <link rel="stylesheet" href="components/dropdowns.css">
+  <link rel="stylesheet" href="components/forms.css">
+  <link rel="stylesheet" href="components/badges.css">
+  <link rel="stylesheet" href="components/tables.css">
+  <link rel="stylesheet" href="components/charts.css">
+  <link rel="stylesheet" href="components/chart-explorer.css">
+  <link rel="stylesheet" href="components/budget-map.css">
+  <link rel="stylesheet" href="components/realtime-monitor.css">
+  <link rel="stylesheet" href="components/weather.css">
+  <link rel="stylesheet" href="components/tooltips.css">
+  <link rel="stylesheet" href="components/navigation.css">
+  <link rel="stylesheet" href="components/metrics.css">
+  <link rel="stylesheet" href="components/cards.css">
+  <link rel="stylesheet" href="components/alerts.css">
+  <link rel="stylesheet" href="components/colors.css">
+  <link rel="stylesheet" href="components/toasts.css">
+</head>
+<body>
+
+  <!-- Lucide Static 1.39.0 icons; ISC license in LUCIDE-LICENSE.txt. -->
+  <svg class="icon-sprite" aria-hidden="true" focusable="false">
+    <defs>
+      <symbol id="lucide-cpu" viewBox="0 0 24 24">
+        <path d="M12 20v2"></path><path d="M12 2v2"></path>
+        <path d="M17 20v2"></path><path d="M17 2v2"></path>
+        <path d="M2 12h2"></path><path d="M2 17h2"></path><path d="M2 7h2"></path>
+        <path d="M20 12h2"></path><path d="M20 17h2"></path><path d="M20 7h2"></path>
+        <path d="M7 20v2"></path><path d="M7 2v2"></path>
+        <rect x="4" y="4" width="16" height="16" rx="2"></rect>
+        <rect x="8" y="8" width="8" height="8" rx="1"></rect>
+      </symbol>
+      <symbol id="lucide-memory-stick" viewBox="0 0 24 24">
+        <path d="M12 12v-2"></path><path d="M12 18v-2"></path>
+        <path d="M16 12v-2"></path><path d="M16 18v-2"></path>
+        <path d="M2 11h1.5"></path><path d="M20 18v-2"></path><path d="M20.5 11H22"></path>
+        <path d="M4 18v-2"></path><path d="M8 12v-2"></path><path d="M8 18v-2"></path>
+        <rect x="2" y="6" width="20" height="10" rx="2"></rect>
+      </symbol>
+      <symbol id="lucide-download" viewBox="0 0 24 24">
+        <path d="M12 15V3"></path>
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+        <path d="m7 10 5 5 5-5"></path>
+      </symbol>
+      <symbol id="lucide-upload" viewBox="0 0 24 24">
+        <path d="M12 3v12"></path><path d="m17 8-5-5-5 5"></path>
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+      </symbol>
+      <symbol id="lucide-activity" viewBox="0 0 24 24">
+        <path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"></path>
+      </symbol>
+      <symbol id="lucide-search" viewBox="0 0 24 24">
+        <path d="m21 21-4.34-4.34"></path>
+        <circle cx="11" cy="11" r="8"></circle>
+      </symbol>
+      <symbol id="lucide-sun" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="4"></circle>
+        <path d="M12 2v2"></path>
+        <path d="M12 20v2"></path>
+        <path d="m4.93 4.93 1.41 1.41"></path>
+        <path d="m17.66 17.66 1.41 1.41"></path>
+        <path d="M2 12h2"></path>
+        <path d="M20 12h2"></path>
+        <path d="m6.34 17.66-1.41 1.41"></path>
+        <path d="m19.07 4.93-1.41 1.41"></path>
+      </symbol>
+      <symbol id="lucide-radiation" viewBox="0 0 24 24">
+        <path d="M12 12h.01"></path>
+        <path d="M14 15.4641a4 4 0 0 1-4 0L7.52786 19.74597 A 1 1 0 0 0 7.99303 21.16211 10 10 0 0 0 16.00697 21.16211 1 1 0 0 0 16.47214 19.74597z"></path>
+        <path d="M16 12a4 4 0 0 0-2-3.464l2.472-4.282a1 1 0 0 1 1.46-.305 10 10 0 0 1 4.006 6.94A1 1 0 0 1 21 12z"></path>
+        <path d="M8 12a4 4 0 0 1 2-3.464L7.528 4.254a1 1 0 0 0-1.46-.305 10 10 0 0 0-4.006 6.94A1 1 0 0 0 3 12z"></path>
+      </symbol>
+      <symbol id="lucide-moon" viewBox="0 0 24 24">
+        <path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"></path>
+      </symbol>
+      <symbol id="lucide-chevron-down" viewBox="0 0 24 24">
+        <path d="m6 9 6 6 6-6"></path>
+      </symbol>
+      <symbol id="lucide-menu" viewBox="0 0 24 24">
+        <path d="M4 5h16"></path>
+        <path d="M4 12h16"></path>
+        <path d="M4 19h16"></path>
+      </symbol>
+      <symbol id="lucide-x" viewBox="0 0 24 24">
+        <path d="M18 6 6 18"></path>
+        <path d="m6 6 12 12"></path>
+      </symbol>
+      <symbol id="lucide-arrow-up" viewBox="0 0 24 24">
+        <path d="m5 12 7-7 7 7"></path>
+        <path d="M12 19V5"></path>
+      </symbol>
+      <symbol id="lucide-arrow-down" viewBox="0 0 24 24">
+        <path d="M12 5v14"></path>
+        <path d="m19 12-7 7-7-7"></path>
+      </symbol>
+      <symbol id="lucide-refresh-cw" viewBox="0 0 24 24">
+        <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path>
+        <path d="M21 3v5h-5"></path>
+        <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"></path>
+        <path d="M8 16H3v5"></path>
+      </symbol>
+      <symbol id="lucide-octagon-x" viewBox="0 0 24 24">
+        <path d="m15 9-6 6"></path>
+        <path d="M2.586 16.726A2 2 0 0 1 2 15.312V8.688a2 2 0 0 1 .586-1.414l4.688-4.688A2 2 0 0 1 8.688 2h6.624a2 2 0 0 1 1.414.586l4.688 4.688A2 2 0 0 1 22 8.688v6.624a2 2 0 0 1-.586 1.414l-4.688 4.688a2 2 0 0 1-1.414.586H8.688a2 2 0 0 1-1.414-.586z"></path>
+        <path d="m9 9 6 6"></path>
+      </symbol>
+      <symbol id="lucide-check" viewBox="0 0 24 24">
+        <path d="M20 6 9 17l-5-5"></path>
+      </symbol>
+      <symbol id="lucide-minus" viewBox="0 0 24 24">
+        <path d="M5 12h14"></path>
+      </symbol>
+      <symbol id="lucide-loader-circle" viewBox="0 0 24 24">
+        <path d="M21 12a9 9 0 1 1-6.219-8.56"></path>
+      </symbol>
+    </defs>
+      <symbol id="lucide-cloud-sun" viewBox="0 0 24 24">
+        <path d="M12 2v2" />
+        <path d="m4.93 4.93 1.41 1.41" />
+        <path d="M20 12h2" />
+        <path d="m19.07 4.93-1.41 1.41" />
+        <path d="M15.947 12.65a4 4 0 0 0-5.925-4.128" />
+        <path d="M13 22H7a5 5 0 1 1 4.9-6H13a3 3 0 0 1 0 6Z" />
+      </symbol>
+      <symbol id="lucide-cloud-moon" viewBox="0 0 24 24">
+        <path d="M13 16a3 3 0 0 1 0 6H7a5 5 0 1 1 4.9-6z" />
+        <path d="M18.376 14.512a6 6 0 0 0 3.461-4.127c.148-.625-.659-.97-1.248-.714a4 4 0 0 1-5.259-5.26c.255-.589-.09-1.395-.716-1.248a6 6 0 0 0-4.594 5.36" />
+      </symbol>
+      <symbol id="lucide-cloud-rain" viewBox="0 0 24 24">
+        <path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242" />
+        <path d="M16 14v6" />
+        <path d="M8 14v6" />
+        <path d="M12 16v6" />
+      </symbol>
+      <symbol id="lucide-snowflake" viewBox="0 0 24 24">
+        <path d="m10 20-1.25-2.5L6 18" />
+        <path d="M10 4 8.75 6.5 6 6" />
+        <path d="m14 20 1.25-2.5L18 18" />
+        <path d="m14 4 1.25 2.5L18 6" />
+        <path d="m17 21-3-6h-4" />
+        <path d="m17 3-3 6 1.5 3" />
+        <path d="M2 12h6.5L10 9" />
+        <path d="m20 10-1.5 2 1.5 2" />
+        <path d="M22 12h-6.5L14 15" />
+        <path d="m4 10 1.5 2L4 14" />
+        <path d="m7 21 3-6-1.5-3" />
+        <path d="m7 3 3 6h4" />
+      </symbol>
+      <symbol id="lucide-sunrise" viewBox="0 0 24 24">
+        <path d="M12 2v8" />
+        <path d="m4.93 10.93 1.41 1.41" />
+        <path d="M2 18h2" />
+        <path d="M20 18h2" />
+        <path d="m19.07 10.93-1.41 1.41" />
+        <path d="M22 22H2" />
+        <path d="m8 6 4-4 4 4" />
+        <path d="M16 18a4 4 0 0 0-8 0" />
+      </symbol>
+      <symbol id="lucide-sunset" viewBox="0 0 24 24">
+        <path d="M12 10V2" />
+        <path d="m4.93 10.93 1.41 1.41" />
+        <path d="M2 18h2" />
+        <path d="M20 18h2" />
+        <path d="m19.07 10.93-1.41 1.41" />
+        <path d="M22 22H2" />
+        <path d="m16 6-4 4-4-4" />
+        <path d="M16 18a4 4 0 0 0-8 0" />
+      </symbol>
+  </svg>
+
+  <!-- Persistent page utilities -->
+  <button class="toc-trigger" id="tocTrigger" type="button" aria-label="Open table of contents" aria-haspopup="dialog" aria-controls="tocDrawer" aria-expanded="false" title="Open table of contents">
+    <svg class="icon" aria-hidden="true" focusable="false"><use href="#lucide-menu"></use></svg>
+  </button>
+  <div class="page-tools">
+    <button class="spotlight-trigger" id="spotlightTrigger" type="button" aria-label="Open search and commands" aria-haspopup="dialog" aria-controls="spotlightDialog" aria-expanded="false" aria-keyshortcuts="Control+K Meta+K Control+Space" title="Search and commands">
+      <svg class="icon" aria-hidden="true"><use href="#lucide-search"></use></svg>
+    </button>
+
+    <button class="theme-toggle" id="themeToggleBtn" type="button" aria-label="Switch to light theme" title="Toggle theme">
+      <svg class="icon" id="themeIcon" aria-hidden="true"><use id="themeIconUse" href="#lucide-sun"></use></svg>
+    </button>
+  </div>
+
+  <dialog class="toc-drawer" id="tocDrawer" aria-labelledby="tocDrawerTitle">
+    <div class="toc-drawer-header">
+      <h2 id="tocDrawerTitle">Table of contents</h2>
+      <button class="toc-close" id="tocClose" type="button" aria-label="Close" title="Close">
+        <svg class="icon" aria-hidden="true" focusable="false"><use href="#lucide-x"></use></svg>
+      </button>
+    </div>
+    <div class="toc-drawer-body" id="tocDrawerBody"></div>
+  </dialog>
+
+  <div class="layout-container">
+    <!-- Sidebar Navigation -->
+    <aside class="toc-sidebar" aria-label="Component index">
+      <nav id="componentIndex" aria-label="Table of contents">
+        <ul class="toc-list">
+          <li><a class="toc-link" href="#buttons">01 Buttons &amp; Actions</a></li>
+          <li><a class="toc-link" href="#dropdowns">02 Dropdowns &amp; Menus</a></li>
+          <li><a class="toc-link" href="#inputs">03 Form Inputs &amp; Textareas</a></li>
+          <li><a class="toc-link" href="#selection">04 Selection Controls</a></li>
+          <li><a class="toc-link" href="#labels">05 Labels, Badges &amp; Metadata</a></li>
+          <li><a class="toc-link" href="#tables">06 Tables &amp; Data Grids</a></li>
+          <li><a class="toc-link" href="#charts">07 Charts &amp; Graphics</a></li>
+          <li><a class="toc-link" href="#dialogs">08 Dialogs &amp; Modals</a></li>
+          <li><a class="toc-link" href="#tooltips">09 Tooltips &amp; Popovers</a></li>
+          <li><a class="toc-link" href="#navigation">10 Tabs &amp; Breadcrumbs</a></li>
+          <li><a class="toc-link" href="#cards">11 Cards &amp; Panels</a></li>
+          <li><a class="toc-link" href="#alerts">12 Alerts &amp; Toasts</a></li>
+          <li><a class="toc-link" href="#colors">13 Color Semantics</a></li>
+          <li><a class="toc-link" href="#budget-map">14 Budget Map</a></li>
+          <li><a class="toc-link" href="#realtime-monitor">15 Realtime Monitoring</a></li>
+          <li><a class="toc-link" href="#weather">16 Weather</a></li>
+        </ul>
+      </nav>
+    </aside>
+
+    <!-- Main Content -->
+    <main class="spec-content">
+
+      <!-- SECTION 1: Buttons -->
+      <section class="component-section" id="buttons" aria-labelledby="heading-buttons">
+        <header class="section-header">
+          <h2 class="section-index" id="heading-buttons">01 Buttons &amp; Actions</h2>
+        </header>
+        <div class="showcase-card">
+          <div class="showcase-group">
+            <div class="row-wrap">
+              <button class="btn btn-primary" type="button">Primary Action</button>
+              <button class="btn btn-secondary" type="button">Secondary Button</button>
+              <button class="btn btn-quiet" type="button">Quiet Ghost</button>
+              <button class="btn btn-danger" type="button">Destructive Action</button>
+              <button class="btn btn-danger btn-danger-dwell" id="btnDwellDanger" type="button" aria-describedby="dwellDangerHint dwellDangerStatus">
+                <span class="btn-danger-dwell-label">Delete Workspace</span>
+                <span class="btn-danger-dwell-fill" aria-hidden="true">Delete Workspace</span>
+              </button>
+              <span class="sr-only" id="dwellDangerHint">Hover or focus this button for one second before activation. On a touch screen, press and hold for one second, then release.</span>
+              <span class="sr-only" id="dwellDangerStatus" aria-live="polite"></span>
+              <button class="btn btn-icon" type="button" aria-label="Search items" title="Search">
+                <svg class="icon" aria-hidden="true"><use href="#lucide-search"></use></svg>
+              </button>
+            </div>
+          </div>
+          <div class="showcase-group">
+            <div class="row-wrap">
+              <button class="btn btn-primary" type="button" disabled>Primary Disabled</button>
+              <button class="btn btn-secondary" type="button" disabled>Secondary Disabled</button>
+              <button class="btn btn-primary" type="button" id="btnLoadingDemo" aria-busy="false">
+                <span id="btnLoadingText">Click for Loading</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 2: Dropdowns -->
+      <section class="component-section" id="dropdowns" aria-labelledby="heading-dropdowns">
+        <header class="section-header">
+          <h2 class="section-index" id="heading-dropdowns">02 Dropdowns &amp; Menus</h2>
+        </header>
+        <div class="showcase-card">
+          <div class="showcase-group">
+            <div class="row-wrap">
+              <div class="dropdown-container" data-custom-dropdown data-allow-custom="false">
+                <label class="sr-only" id="environmentDropdownLabel" for="environmentDropdownInput">Environment</label>
+                <span class="sr-only" id="environmentDropdownHint">Search and choose an available environment.</span>
+                <div class="dropdown-field">
+                  <input class="custom-dropdown-input" id="environmentDropdownInput" type="text" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-controls="environmentDropdownMenu" aria-labelledby="environmentDropdownLabel" aria-describedby="environmentDropdownHint" autocomplete="off" spellcheck="false" value="Production (us-east-1)" data-dropdown-input>
+                  <svg class="icon chevron" aria-hidden="true"><use href="#lucide-chevron-down"></use></svg>
+                </div>
+                <input type="hidden" name="environment" value="prod" data-dropdown-value>
+                <ul class="dropdown-menu" id="environmentDropdownMenu" role="listbox" tabindex="-1" aria-labelledby="environmentDropdownLabel">
+                  <li class="dropdown-item selected" id="environmentOptionProd" role="option" aria-selected="true" data-value="prod" data-label="Production (us-east-1)"><span class="dropdown-option-label">Production (us&#8209;east&#8209;1)</span></li>
+                  <li class="dropdown-item" id="environmentOptionStaging" role="option" aria-selected="false" data-value="staging" data-label="Staging (eu-central-1)"><span class="dropdown-option-label">Staging (eu&#8209;central&#8209;1)</span></li>
+                  <li class="dropdown-item" id="environmentOptionDev" role="option" aria-selected="false" data-value="dev" data-label="Development (local)"><span class="dropdown-option-label">Development (local)</span></li>
+                  <li class="dropdown-empty" role="presentation" hidden>No matching options</li>
+                </ul>
+                <span class="sr-only" aria-live="polite" data-dropdown-status></span>
+              </div>
+
+              <div class="dropdown-container" data-custom-dropdown data-allow-custom="true">
+                <label class="sr-only" id="roleDropdownLabel" for="roleDropdownInput">Role</label>
+                <span class="sr-only" id="roleDropdownHint">Search available roles or enter a custom role.</span>
+                <div class="dropdown-field">
+                  <input class="custom-dropdown-input" id="roleDropdownInput" type="text" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-controls="roleDropdownMenu" aria-labelledby="roleDropdownLabel" aria-describedby="roleDropdownHint" autocomplete="off" spellcheck="false" placeholder="Select or enter role…" data-dropdown-input>
+                  <svg class="icon chevron" aria-hidden="true"><use href="#lucide-chevron-down"></use></svg>
+                </div>
+                <input type="hidden" name="role" value="" data-dropdown-value>
+                <ul class="dropdown-menu" id="roleDropdownMenu" role="listbox" tabindex="-1" aria-labelledby="roleDropdownLabel">
+                  <li class="dropdown-item" id="roleOptionAdmin" role="option" aria-selected="false" data-value="admin" data-label="Administrator"><span class="dropdown-option-label">Administrator</span></li>
+                  <li class="dropdown-item" id="roleOptionEditor" role="option" aria-selected="false" data-value="editor" data-label="Technical Editor"><span class="dropdown-option-label">Technical Editor</span></li>
+                  <li class="dropdown-item" id="roleOptionViewer" role="option" aria-selected="false" data-value="viewer" data-label="Auditor (View-only)"><span class="dropdown-option-label">Auditor (View&#8209;only)</span></li>
+                  <li class="dropdown-item" id="roleOptionBilling" role="option" aria-selected="false" data-value="billing" data-label="Billing Manager"><span class="dropdown-option-label">Billing Manager</span></li>
+                  <li class="dropdown-item dropdown-custom-option" id="roleCustomOption" role="option" aria-selected="false" data-value="" data-label="" hidden><span class="dropdown-option-label">“<span data-dropdown-custom-label></span>”</span></li>
+                  <li class="dropdown-empty" role="presentation" hidden>No matching options</li>
+                </ul>
+                <span class="sr-only" aria-live="polite" data-dropdown-status></span>
+              </div>
+
+              <div class="dropdown-container" data-custom-dropdown data-allow-custom="false">
+                <label class="sr-only" id="languageDropdownLabel" for="languageDropdownInput">Language</label>
+                <span class="sr-only" id="languageDropdownHint">Search and choose an available language.</span>
+                <div class="dropdown-field">
+                  <input class="custom-dropdown-input" id="languageDropdownInput" type="text" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-controls="languageDropdownMenu" aria-labelledby="languageDropdownLabel" aria-describedby="languageDropdownHint" autocomplete="off" spellcheck="false" value="English" data-dropdown-input>
+                  <svg class="icon chevron" aria-hidden="true"><use href="#lucide-chevron-down"></use></svg>
+                </div>
+                <input type="hidden" name="language" value="en" data-dropdown-value>
+                <ul class="dropdown-menu" id="languageDropdownMenu" role="listbox" tabindex="-1" aria-labelledby="languageDropdownLabel">
+                  <li class="dropdown-item" id="languageOptionAr" role="option" aria-selected="false" data-value="ar" data-label="Arabic"><span class="dropdown-option-label">Arabic</span></li>
+                  <li class="dropdown-item" id="languageOptionBn" role="option" aria-selected="false" data-value="bn" data-label="Bengali"><span class="dropdown-option-label">Bengali</span></li>
+                  <li class="dropdown-item" id="languageOptionZhHans" role="option" aria-selected="false" data-value="zh-Hans" data-label="Chinese (Simplified)"><span class="dropdown-option-label">Chinese (Simplified)</span></li>
+                  <li class="dropdown-item" id="languageOptionZhHant" role="option" aria-selected="false" data-value="zh-Hant" data-label="Chinese (Traditional)"><span class="dropdown-option-label">Chinese (Traditional)</span></li>
+                  <li class="dropdown-item" id="languageOptionCs" role="option" aria-selected="false" data-value="cs" data-label="Czech"><span class="dropdown-option-label">Czech</span></li>
+                  <li class="dropdown-item" id="languageOptionDa" role="option" aria-selected="false" data-value="da" data-label="Danish"><span class="dropdown-option-label">Danish</span></li>
+                  <li class="dropdown-item" id="languageOptionNl" role="option" aria-selected="false" data-value="nl" data-label="Dutch"><span class="dropdown-option-label">Dutch</span></li>
+                  <li class="dropdown-item selected" id="languageOptionEn" role="option" aria-selected="true" data-value="en" data-label="English"><span class="dropdown-option-label">English</span></li>
+                  <li class="dropdown-item" id="languageOptionFi" role="option" aria-selected="false" data-value="fi" data-label="Finnish"><span class="dropdown-option-label">Finnish</span></li>
+                  <li class="dropdown-item" id="languageOptionFr" role="option" aria-selected="false" data-value="fr" data-label="French"><span class="dropdown-option-label">French</span></li>
+                  <li class="dropdown-item" id="languageOptionDe" role="option" aria-selected="false" data-value="de" data-label="German"><span class="dropdown-option-label">German</span></li>
+                  <li class="dropdown-item" id="languageOptionEl" role="option" aria-selected="false" data-value="el" data-label="Greek"><span class="dropdown-option-label">Greek</span></li>
+                  <li class="dropdown-item" id="languageOptionHe" role="option" aria-selected="false" data-value="he" data-label="Hebrew"><span class="dropdown-option-label">Hebrew</span></li>
+                  <li class="dropdown-item" id="languageOptionHi" role="option" aria-selected="false" data-value="hi" data-label="Hindi"><span class="dropdown-option-label">Hindi</span></li>
+                  <li class="dropdown-item" id="languageOptionHu" role="option" aria-selected="false" data-value="hu" data-label="Hungarian"><span class="dropdown-option-label">Hungarian</span></li>
+                  <li class="dropdown-item" id="languageOptionId" role="option" aria-selected="false" data-value="id" data-label="Indonesian"><span class="dropdown-option-label">Indonesian</span></li>
+                  <li class="dropdown-item" id="languageOptionIt" role="option" aria-selected="false" data-value="it" data-label="Italian"><span class="dropdown-option-label">Italian</span></li>
+                  <li class="dropdown-item" id="languageOptionJa" role="option" aria-selected="false" data-value="ja" data-label="Japanese"><span class="dropdown-option-label">Japanese</span></li>
+                  <li class="dropdown-item" id="languageOptionKo" role="option" aria-selected="false" data-value="ko" data-label="Korean"><span class="dropdown-option-label">Korean</span></li>
+                  <li class="dropdown-item" id="languageOptionMs" role="option" aria-selected="false" data-value="ms" data-label="Malay"><span class="dropdown-option-label">Malay</span></li>
+                  <li class="dropdown-item" id="languageOptionNb" role="option" aria-selected="false" data-value="nb" data-label="Norwegian Bokmål"><span class="dropdown-option-label">Norwegian Bokmål</span></li>
+                  <li class="dropdown-item" id="languageOptionPl" role="option" aria-selected="false" data-value="pl" data-label="Polish"><span class="dropdown-option-label">Polish</span></li>
+                  <li class="dropdown-item" id="languageOptionPtBr" role="option" aria-selected="false" data-value="pt-BR" data-label="Portuguese (Brazil)"><span class="dropdown-option-label">Portuguese (Brazil)</span></li>
+                  <li class="dropdown-item" id="languageOptionPtPt" role="option" aria-selected="false" data-value="pt-PT" data-label="Portuguese (Portugal)"><span class="dropdown-option-label">Portuguese (Portugal)</span></li>
+                  <li class="dropdown-item" id="languageOptionRo" role="option" aria-selected="false" data-value="ro" data-label="Romanian"><span class="dropdown-option-label">Romanian</span></li>
+                  <li class="dropdown-item" id="languageOptionRu" role="option" aria-selected="false" data-value="ru" data-label="Russian"><span class="dropdown-option-label">Russian</span></li>
+                  <li class="dropdown-item" id="languageOptionEs" role="option" aria-selected="false" data-value="es" data-label="Spanish"><span class="dropdown-option-label">Spanish</span></li>
+                  <li class="dropdown-item" id="languageOptionSv" role="option" aria-selected="false" data-value="sv" data-label="Swedish"><span class="dropdown-option-label">Swedish</span></li>
+                  <li class="dropdown-item" id="languageOptionTh" role="option" aria-selected="false" data-value="th" data-label="Thai"><span class="dropdown-option-label">Thai</span></li>
+                  <li class="dropdown-item" id="languageOptionTr" role="option" aria-selected="false" data-value="tr" data-label="Turkish"><span class="dropdown-option-label">Turkish</span></li>
+                  <li class="dropdown-item" id="languageOptionUk" role="option" aria-selected="false" data-value="uk" data-label="Ukrainian"><span class="dropdown-option-label">Ukrainian</span></li>
+                  <li class="dropdown-item" id="languageOptionVi" role="option" aria-selected="false" data-value="vi" data-label="Vietnamese"><span class="dropdown-option-label">Vietnamese</span></li>
+                  <li class="dropdown-empty" role="presentation" hidden>No matching options</li>
+                </ul>
+                <span class="sr-only" aria-live="polite" data-dropdown-status></span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 3: Inputs -->
+      <section class="component-section" id="inputs" aria-labelledby="heading-inputs">
+        <header class="section-header">
+          <h2 class="section-index" id="heading-inputs">03 Form Inputs &amp; Textareas</h2>
+        </header>
+        <div class="showcase-card">
+          <div class="row-wrap" style="align-items: flex-start; gap: 24px;">
+            <!-- Text Input -->
+            <div class="form-group">
+              <label class="form-label" for="inputName">Workspace Name <span class="required-star" aria-hidden="true">*</span></label>
+              <input class="input-field" id="inputName" type="text" placeholder="e.g. clusterfork" value="clusterfork">
+            </div>
+
+            <!-- Monospaced API token -->
+            <div class="form-group">
+              <label class="form-label" for="inputToken">API Secret Key</label>
+              <input class="input-field mono" id="inputToken" type="text" value="cf_live_9a7d83f1240c" readonly>
+            </div>
+
+            <!-- Clearable search input -->
+            <div class="form-group">
+              <label class="form-label" for="inputSearch">Clearable Search</label>
+              <div class="input-with-action">
+                <svg class="icon input-leading-icon" aria-hidden="true"><use href="#lucide-search"></use></svg>
+                <input class="input-field" id="inputSearch" type="text" placeholder="Filter resources..." value="telemetry">
+                <button class="input-clear-btn" id="btnClearSearch" type="button" aria-label="Clear search input"><svg class="icon" aria-hidden="true"><use href="#lucide-x"></use></svg></button>
+              </div>
+            </div>
+
+            <!-- Error State -->
+            <div class="form-group">
+              <label class="form-label" for="inputEmail">Billing Email <span class="required-star" aria-hidden="true">*</span></label>
+              <input class="input-field is-invalid" id="inputEmail" type="email" value="invalid-address" required aria-invalid="true" aria-describedby="email-error">
+              <span class="input-error" id="email-error" role="alert">Enter a valid email address</span>
+            </div>
+
+            <!-- Submit-triggered email validation -->
+            <form class="form-group email-validation-form" id="emailValidationForm" novalidate>
+              <label class="form-label" for="validationEmail">Notification Email <span class="required-star" aria-hidden="true">*</span></label>
+              <div class="email-validation-controls">
+                <input class="input-field" id="validationEmail" name="email" type="email" autocomplete="email" placeholder="name@example.com" required aria-describedby="validationEmailError">
+                <button class="btn btn-secondary" id="validationEmailSubmit" type="submit" aria-busy="false">Validate Email</button>
+              </div>
+              <span class="input-error" id="validationEmailError" role="alert" hidden></span>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 4: Selection Controls -->
+      <section class="component-section" id="selection" aria-labelledby="heading-selection">
+        <header class="section-header">
+          <h2 class="section-index" id="heading-selection">04 Selection Controls</h2>
+        </header>
+        <div class="showcase-card">
+          <div class="row-wrap" style="align-items: flex-start; gap: 36px;">
+            <!-- Checkboxes -->
+            <div class="showcase-group">
+              <label class="control-row">
+                <input class="sr-only" type="checkbox" checked>
+                <span class="custom-checkbox" aria-hidden="true"><svg class="icon"><use href="#lucide-check"></use></svg></span>
+                <span>Telemetry logging enabled</span>
+              </label>
+              <label class="control-row">
+                <input class="sr-only" type="checkbox" id="indeterminateBox">
+                <span class="custom-checkbox" aria-hidden="true" id="indeterminateMark"><svg class="icon"><use href="#lucide-minus"></use></svg></span>
+                <span>Mixed regional sync</span>
+              </label>
+              <label class="control-row">
+                <input class="sr-only" type="checkbox">
+                <span class="custom-checkbox" aria-hidden="true"><svg class="icon"><use href="#lucide-check"></use></svg></span>
+                <span>Strict TLS pinning</span>
+              </label>
+              <label class="control-row">
+                <input class="sr-only" type="checkbox" checked disabled>
+                <span class="custom-checkbox" aria-hidden="true"><svg class="icon"><use href="#lucide-check"></use></svg></span>
+                <span>Audit logging required</span>
+              </label>
+            </div>
+
+            <!-- Radios -->
+            <fieldset class="showcase-group" style="border: none; padding: 0;">
+              <legend class="sr-only">Update Cadence</legend>
+              <label class="control-row">
+                <input class="sr-only" type="radio" name="cadence" value="continuous" checked>
+                <span class="custom-radio" aria-hidden="true"></span>
+                <span>Continuous streaming</span>
+              </label>
+              <label class="control-row">
+                <input class="sr-only" type="radio" name="cadence" value="batch">
+                <span class="custom-radio" aria-hidden="true"></span>
+                <span>15-minute batch</span>
+              </label>
+              <label class="control-row">
+                <input class="sr-only" type="radio" name="cadence" value="manual">
+                <span class="custom-radio" aria-hidden="true"></span>
+                <span>Manual verification only</span>
+              </label>
+              <label class="control-row">
+                <input class="sr-only" type="radio" name="cadence" value="legacy" disabled>
+                <span class="custom-radio" aria-hidden="true"></span>
+                <span>Legacy polling unavailable</span>
+              </label>
+            </fieldset>
+
+            <!-- Toggle Switch -->
+            <div class="showcase-group">
+              <label class="control-row">
+                <input class="sr-only switch-input" type="checkbox" role="switch" checked>
+                <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                <span>Live stream telemetry</span>
+              </label>
+              <label class="control-row">
+                <input class="sr-only switch-input" type="checkbox" role="switch">
+                <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                <span>Debug verbose trace</span>
+              </label>
+              <label class="control-row">
+                <input class="sr-only switch-input" type="checkbox" role="switch" checked disabled>
+                <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                <span>Retention lock enforced</span>
+              </label>
+              <label class="control-row">
+                <input class="sr-only switch-input" type="checkbox" role="switch" disabled>
+                <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                <span>Remote debug unavailable</span>
+              </label>
+            </div>
+
+            <!-- Sliders -->
+            <div class="showcase-group range-group">
+              <div class="range-control">
+                <div class="range-control-heading">
+                  <label for="alertThreshold">Alert threshold</label>
+                  <output class="range-output" id="alertThresholdValue" for="alertThreshold">72%</output>
+                </div>
+                <input class="range-slider" id="alertThreshold" type="range" min="0" max="100" step="1" value="72" autocomplete="off" data-range-output="alertThresholdValue" data-range-suffix="%" data-range-aria-unit="percent" aria-valuetext="72 percent">
+              </div>
+              <div class="range-control">
+                <div class="range-control-heading">
+                  <label for="workerReplicas">Worker replicas</label>
+                  <output class="range-output" id="workerReplicasValue" for="workerReplicas">3</output>
+                </div>
+                <div class="range-stepped">
+                  <input class="range-slider" id="workerReplicas" type="range" min="1" max="5" step="1" value="3" autocomplete="off" data-range-output="workerReplicasValue">
+                  <div class="range-step-labels" aria-hidden="true">
+                    <span>1</span><span>2</span><span>3</span><span>4</span><span>5</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="showcase-group range-group">
+              <div class="range-control">
+                <div class="range-control-heading">
+                  <label for="capacityLimit">Capacity limit</label>
+                  <output class="range-output range-output-wide" id="capacityLimitValue" for="capacityLimit">250,000 req/s</output>
+                </div>
+                <input class="range-slider range-slider-precision" id="capacityLimit" type="range" min="0" max="1000000" step="100" value="250000" autocomplete="off" data-range-output="capacityLimitValue" data-range-suffix=" req/s" data-range-aria-unit="requests per second" data-range-grouped data-range-scrub-status="capacityScrubStatus" aria-valuetext="250000 requests per second" aria-describedby="capacityLimitHint">
+                <span class="sr-only" id="capacityLimitHint">While dragging, move up or down for finer adjustment. Double-click the thumb or press Enter to type a value</span>
+                <span class="sr-only" id="capacityScrubStatus" aria-live="polite">Normal speed</span>
+              </div>
+              <div class="range-control range-control-disabled">
+                <div class="range-control-heading">
+                  <label for="retentionWindow">Retention window</label>
+                  <output class="range-output" id="retentionWindowValue" for="retentionWindow">90 days</output>
+                </div>
+                <input class="range-slider" id="retentionWindow" type="range" min="30" max="180" step="30" value="90" autocomplete="off" data-range-output="retentionWindowValue" data-range-suffix=" days" data-range-aria-unit="days" aria-valuetext="90 days" disabled>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 5: Labels & Badges -->
+      <section class="component-section" id="labels" aria-labelledby="heading-labels">
+        <header class="section-header">
+          <h2 class="section-index" id="heading-labels">05 Labels, Badges &amp; Metadata</h2>
+        </header>
+        <div class="showcase-card">
+          <div class="showcase-group">
+            <div class="row-wrap">
+              <span class="badge badge-nominal">Nominal</span>
+              <span class="badge badge-good">Healthy (200 OK)</span>
+              <span class="badge badge-caution">Degraded Latency</span>
+              <span class="badge badge-danger">Critical Outage</span>
+              <span class="badge badge-derived">Modeled / Forecast</span>
+              <span class="badge badge-caution badge-flash badge-flash-slow">Slow Flash</span>
+              <span class="badge badge-danger badge-flash badge-flash-fast">Fast Flash</span>
+            </div>
+          </div>
+
+          <div class="showcase-group">
+            <div class="row-wrap">
+              <span class="meta-hash-wrapper" id="commitHashWrapper">
+                <button class="meta-tag meta-tag-copy" id="copyCommitButton" type="button" data-copy-kind="Commit hash" data-copy-value="72f4fb47c444ef3303f3e44f4082aab383ec22da" aria-label="Copy commit hash 72f4fb4">commit:72f4fb4</button>
+                <span class="tooltip-bubble" id="commitHashTooltip" role="tooltip" hidden>72f4fb47c444ef3303f3e44f4082aab383ec22da</span>
+              </span>
+              <button class="meta-tag meta-tag-copy" type="button" data-copy-kind="Version" data-copy-value="v2.14.0-rc" aria-label="Copy version v2.14.0-rc" title="Copy version">v2.14.0-rc</button>
+              <button class="meta-tag meta-tag-copy" type="button" data-copy-kind="IP address" data-copy-value="192.168.1.104" aria-label="Copy IP address 192.168.1.104" title="Copy IP address">192.168.1.104</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 6: Tables -->
+      <section class="component-section" id="tables" aria-labelledby="heading-tables">
+        <header class="section-header">
+          <h2 class="section-index" id="heading-tables">06 Tables &amp; Data Grids</h2>
+        </header>
+        <div class="showcase-card" style="padding: 0; overflow: hidden;">
+          <div class="table-container">
+            <table class="data-table" id="sampleTable">
+              <thead>
+                <tr>
+                  <th scope="col"><button class="sort-th-btn" type="button" data-sort="text">Service <span class="sort-indicator" aria-hidden="true"><svg class="icon"><use href="#lucide-arrow-up"></use></svg><span class="sort-priority"></span></span></button></th>
+                  <th scope="col"><button class="sort-th-btn" type="button" data-sort="severity">Status <span class="sort-indicator" aria-hidden="true"><svg class="icon"><use href="#lucide-arrow-up"></use></svg><span class="sort-priority"></span></span></button></th>
+                  <th class="num" scope="col"><button class="sort-th-btn" type="button" data-sort="number">RPM <span class="sort-indicator" aria-hidden="true"><svg class="icon"><use href="#lucide-arrow-up"></use></svg><span class="sort-priority"></span></span></button></th>
+                  <th class="num" scope="col"><button class="sort-th-btn" type="button" data-sort="number">p95 Latency <span class="sort-indicator" aria-hidden="true"><svg class="icon"><use href="#lucide-arrow-up"></use></svg><span class="sort-priority"></span></span></button></th>
+                  <th class="num" scope="col"><button class="sort-th-btn" type="button" data-sort="number">Error Rate <span class="sort-indicator" aria-hidden="true"><svg class="icon"><use href="#lucide-arrow-up"></use></svg><span class="sort-priority"></span></span></button></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr data-service-id="auth-gateway">
+                  <td><button class="table-row-trigger" type="button" aria-label="View details for auth-gateway" aria-haspopup="dialog" aria-controls="serviceDetailsDialog">auth-gateway</button></td>
+                  <td data-sort-severity="good"><span class="badge badge-good">Operational</span></td>
+                  <td class="num">14,280</td>
+                  <td class="num">42 ms</td>
+                  <td class="num">0.01%</td>
+                </tr>
+                <tr data-service-id="checkout-api">
+                  <td><button class="table-row-trigger" type="button" aria-label="View details for checkout-api" aria-haspopup="dialog" aria-controls="serviceDetailsDialog">checkout-api</button></td>
+                  <td data-sort-severity="caution"><span class="badge badge-caution">Degraded</span></td>
+                  <td class="num">8,190</td>
+                  <td class="num">1,326 ms</td>
+                  <td class="num">1.94%</td>
+                </tr>
+                <tr data-service-id="order-queue">
+                  <td><button class="table-row-trigger" type="button" aria-label="View details for order-queue" aria-haspopup="dialog" aria-controls="serviceDetailsDialog">order-queue</button></td>
+                  <td data-sort-severity="danger"><span class="badge badge-danger">Worker Backlog</span></td>
+                  <td class="num">2,410</td>
+                  <td class="num">4,812 ms</td>
+                  <td class="num">6.20%</td>
+                </tr>
+                <tr data-service-id="prediction-engine">
+                  <td><button class="table-row-trigger" type="button" aria-label="View details for prediction-engine" aria-haspopup="dialog" aria-controls="serviceDetailsDialog">prediction-engine</button></td>
+                  <td><span class="badge badge-derived">Simulated</span></td>
+                  <td class="num">560</td>
+                  <td class="num">180 ms</td>
+                  <td class="num">0.00%</td>
+                </tr>
+                <tr data-service-id="session-cache">
+                  <td><button class="table-row-trigger" type="button" aria-label="View details for session-cache" aria-haspopup="dialog" aria-controls="serviceDetailsDialog">session-cache</button></td>
+                  <td data-sort-severity="good"><span class="badge badge-good">Operational</span></td>
+                  <td class="num">14,280</td>
+                  <td class="num">18 ms</td>
+                  <td class="num">0.00%</td>
+                </tr>
+                <tr data-service-id="inventory-api">
+                  <td><button class="table-row-trigger" type="button" aria-label="View details for inventory-api" aria-haspopup="dialog" aria-controls="serviceDetailsDialog">inventory-api</button></td>
+                  <td data-sort-severity="caution"><span class="badge badge-caution">Degraded</span></td>
+                  <td class="num">8,190</td>
+                  <td class="num">840 ms</td>
+                  <td class="num">0.72%</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 7: Charts -->
+      <section class="component-section" id="charts" aria-labelledby="heading-charts">
+        <header class="section-header">
+          <h2 class="section-index" id="heading-charts">07 Charts &amp; Data Graphics</h2>
+        </header>
+        <div class="chart-box">
+          <div class="chart-header">
+            <h3 class="chart-title" id="chartTitle">Observed vs Projected Latency (p95 ms)</h3>
+          </div>
+          <div class="chart-frame" id="chartPreview">
+            <button class="chart-surface" id="btnExploreChart" type="button" aria-label="Explore latency chart" aria-haspopup="dialog" aria-controls="chartExplorerDialog" aria-describedby="chartPreviewHelp">
+              <svg class="chart-svg" id="demoChart" aria-hidden="true" focusable="false"></svg>
+            </button>
+          </div>
+          <span class="sr-only" id="chartPreviewHelp">Observed and forecast latency from 14:00 to 15:00 UTC on 4 September 2026. Use Left and Right to inspect samples, Home and End to reach the endpoints, and Enter or Space to open chart controls and exact data.</span>
+        </div>
+      </section>
+
+      <!-- SECTION 8: Dialogs & Modals -->
+      <section class="component-section" id="dialogs" aria-labelledby="heading-dialogs">
+        <header class="section-header">
+          <h2 class="section-index" id="heading-dialogs">08 Dialogs &amp; Modals</h2>
+        </header>
+        <div class="showcase-card">
+          <div class="row-wrap">
+            <button class="btn btn-secondary" id="btnOpenModal" type="button">Open Confirmation Dialog</button>
+          </div>
+
+          <!-- Dialog Modal -->
+          <dialog class="modal-dialog" id="demoDialog" aria-labelledby="dialogTitle">
+            <div class="modal-header">
+              <h3 class="modal-title" id="dialogTitle">Rollback Traffic Allocation?</h3>
+              <button class="btn-icon" id="btnCloseModal" type="button" aria-label="Close dialog"><svg class="icon" aria-hidden="true"><use href="#lucide-x"></use></svg></button>
+            </div>
+            <div class="modal-body">
+              This will route all pending traffic from canary instance <strong>canary-9b</strong> back to the stable release cluster. The operation takes approximately 15 seconds to propagate across all edge regions.
+            </div>
+            <div class="modal-footer">
+              <button class="btn btn-secondary" id="btnCancelModal" type="button">Cancel</button>
+              <button class="btn btn-danger" id="btnConfirmModal" type="button">Confirm Rollback</button>
+            </div>
+          </dialog>
+        </div>
+      </section>
+
+      <!-- SECTION 9: Tooltips & Popovers -->
+      <section class="component-section" id="tooltips" aria-labelledby="heading-tooltips">
+        <header class="section-header">
+          <h2 class="section-index" id="heading-tooltips">09 Tooltips &amp; Popovers</h2>
+        </header>
+        <div class="showcase-card">
+          <div class="row-wrap" style="gap: 24px;">
+            <div class="tooltip-wrapper">
+              <button class="btn btn-icon" type="button" aria-label="Refresh telemetry data">
+                <svg class="icon" aria-hidden="true"><use href="#lucide-refresh-cw"></use></svg>
+              </button>
+              <div class="tooltip-bubble" id="refreshTelemetryTooltip" role="tooltip" hidden>Refresh telemetry data</div>
+            </div>
+
+            <div class="tooltip-wrapper">
+              <button class="btn btn-secondary" type="button">Hover or Focus Me</button>
+              <div class="tooltip-bubble" id="contextTooltip" role="tooltip" hidden>Explains button context without cluttering UI</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 10: Tabs & Breadcrumbs -->
+      <section class="component-section" id="navigation" aria-labelledby="heading-navigation">
+        <header class="section-header">
+          <h2 class="section-index" id="heading-navigation">10 Navigation, Tabs &amp; Breadcrumbs</h2>
+        </header>
+        <div class="showcase-card">
+          <!-- Breadcrumb -->
+          <nav class="breadcrumb-nav" aria-label="Breadcrumb">
+            <a href="#">Clusters</a>
+            <span class="breadcrumb-sep" aria-hidden="true">/</span>
+            <a href="#">us-east-1</a>
+            <span class="breadcrumb-sep" aria-hidden="true">/</span>
+            <span class="breadcrumb-cur" aria-current="page">checkout-api</span>
+          </nav>
+
+          <!-- Tabs -->
+          <div class="tab-group" data-swipe-tabs>
+            <div class="tab-nav" role="tablist" aria-label="Component tabs demo">
+              <button class="tab-btn" id="tab-overview" type="button" role="tab" aria-selected="true" aria-controls="panel-overview" tabindex="0">Overview</button>
+              <button class="tab-btn" id="tab-metrics" type="button" role="tab" aria-selected="false" aria-controls="panel-metrics" tabindex="-1">Metrics</button>
+              <button class="tab-btn" id="tab-deployments" type="button" role="tab" aria-selected="false" aria-controls="panel-deployments" tabindex="-1">Deployments</button>
+            </div>
+            <div class="tab-viewport">
+              <div class="tab-panel active" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview">
+                <p style="font-size: 14px; color: var(--muted);">Overview summary: cluster is running 34 active tasks across 3 availability zones with 99.98% uptime over the past 30 days.</p>
+              </div>
+              <div class="tab-panel" id="panel-metrics" role="tabpanel" aria-labelledby="tab-metrics" hidden>
+                <p style="font-size: 14px; color: var(--muted);">Metrics panel: real-time memory usage is at 42% and CPU utilization is at 28% across all container instances.</p>
+              </div>
+              <div class="tab-panel" id="panel-deployments" role="tabpanel" aria-labelledby="tab-deployments" hidden>
+                <p style="font-size: 14px; color: var(--muted);">Deployments history: last revision #104 deployed 3 hours ago by deployment-bot with zero rollbacks.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 11: Cards & Panels -->
+      <section class="component-section" id="cards" aria-labelledby="heading-cards">
+        <header class="section-header">
+          <h2 class="section-index" id="heading-cards">11 Cards &amp; Panels</h2>
+        </header>
+        <div class="card-examples">
+          <div class="metric-grid">
+            <div class="metric-card">
+              <span class="metric-label">Request Rate</span>
+              <span class="metric-num">14,280</span>
+            </div>
+            <div class="metric-card">
+              <span class="metric-label">p95 Latency</span>
+              <span class="metric-num">42 ms</span>
+            </div>
+            <div class="metric-card">
+              <span class="metric-label">Active Incidents</span>
+              <span class="metric-num">0</span>
+            </div>
+          </div>
+          <div class="task-cards" data-task-cards>
+            <p class="sr-only" id="taskCardsHint">Illustrative tasks as of 05 September 2026. Activate a card to read its full title, project, date, and details.</p>
+            <ul class="task-card-grid" aria-label="Example tasks" aria-describedby="taskCardsHint">
+              <li>
+                <button class="task-card" type="button" data-task-card data-tone="neutral" data-state="In progress" aria-haspopup="dialog">
+                  <span class="task-card-header">
+                    <span class="task-card-source"><span class="task-card-icon" aria-hidden="true">🌀</span><span class="task-card-project">Core Platform</span><span class="task-card-sep" aria-hidden="true">·</span><span class="task-card-id">ENG-248</span></span>
+                    <span class="task-card-state"></span>
+                  </span>
+                  <span class="task-card-title">Reduce retries during gateway failover</span>
+                </button>
+                <template data-task-details>
+                  <p>Cap retry bursts while the gateway switches to a healthy region. Keep requests within their original timeout and record how many retries were avoided.</p>
+                  <dl class="task-card-facts"><div><dt>Owner</dt><dd>Platform team</dd></div><div><dt>Status</dt><dd>In progress (bright title contrast)</dd></div><div><dt>Next step</dt><dd>Verify failover under load</dd></div></dl>
+                </template>
+              </li>
+              <li>
+                <button class="task-card" type="button" data-task-card data-tone="neutral" data-state="Todo" aria-haspopup="dialog">
+                  <span class="task-card-header">
+                    <span class="task-card-source"><span class="task-card-project">Developer Tools</span><span class="task-card-sep" aria-hidden="true">·</span><span class="task-card-id">ENG-253</span></span>
+                    <span class="task-card-state"></span>
+                  </span>
+                  <span class="task-card-title">Preview configuration changes before applying them</span>
+                </button>
+                <template data-task-details>
+                  <p>Show the files and settings affected by a configuration update before the user applies it. Include additions, changes, and removals in the preview.</p>
+                  <dl class="task-card-facts"><div><dt>Owner</dt><dd>Developer experience team</dd></div><div><dt>Status</dt><dd>Todo (muted title contrast)</dd></div><div><dt>Next step</dt><dd>Review the proposed interaction</dd></div></dl>
+                </template>
+              </li>
+              <li>
+                <button class="task-card" type="button" data-task-card data-tone="caution" data-state="Urgent" aria-haspopup="dialog">
+                  <span class="task-card-header">
+                    <span class="task-card-source"><span class="task-card-icon" aria-hidden="true">⚡</span><span class="task-card-project">API Platform</span><span class="task-card-sep" aria-hidden="true">·</span><span class="task-card-id">OPS-84</span></span>
+                    <span class="task-card-state">Urgent · <time datetime="2026-09-08">08 Sep</time></span>
+                  </span>
+                  <span class="task-card-title">Rotate staging service credentials</span>
+                </button>
+                <template data-task-details>
+                  <p>Replace the staging credentials, verify each service can authenticate, and revoke the old credentials after the rollout is confirmed.</p>
+                  <dl class="task-card-facts"><div><dt>Owner</dt><dd>Platform team</dd></div><div><dt>Due date</dt><dd><time datetime="2026-09-08">08 Sep 2026</time></dd></div><div><dt>Next step</dt><dd>Schedule the rotation</dd></div></dl>
+                </template>
+              </li>
+              <li>
+                <button class="task-card" type="button" data-task-card data-tone="danger" data-state="Due today" aria-haspopup="dialog">
+                  <span class="task-card-header">
+                    <span class="task-card-source"><span class="task-card-icon" aria-hidden="true">💳</span><span class="task-card-project">Billing</span><span class="task-card-sep" aria-hidden="true">·</span><span class="task-card-id">OPS-91</span></span>
+                    <span class="task-card-state">Today</span>
+                  </span>
+                  <span class="task-card-title">Restore invoice exports for the support team</span>
+                </button>
+                <template data-task-details>
+                  <p>Invoice exports are failing for the support workspace. Restore the export job and verify that the resulting file includes every invoice in the selected period.</p>
+                  <dl class="task-card-facts"><div><dt>Owner</dt><dd>Billing team</dd></div><div><dt>Priority</dt><dd>Due today (urgent)</dd></div><div><dt>Next step</dt><dd>Deploy the export fix</dd></div></dl>
+                </template>
+              </li>
+              <li>
+                <button class="task-card" type="button" data-task-card data-tone="danger" data-state="Blocked" aria-haspopup="dialog">
+                  <span class="task-card-header">
+                    <span class="task-card-source"><span class="task-card-project">API Platform</span><span class="task-card-sep" aria-hidden="true">·</span><span class="task-card-id">ENG-251</span></span>
+                    <span class="task-card-state">Blocked</span>
+                  </span>
+                  <span class="task-card-title">Unblock the production schema migration</span>
+                </button>
+                <template data-task-details>
+                  <p>The migration is waiting for a verified database backup. Keep the rollout paused until recovery has been tested and the database owner clears the dependency.</p>
+                  <dl class="task-card-facts"><div><dt>Owner</dt><dd>API team</dd></div><div><dt>Blocked by</dt><dd>Database recovery verification</dd></div></dl>
+                </template>
+              </li>
+              <li>
+                <button class="task-card" type="button" data-task-card data-tone="good" data-state="Done" aria-haspopup="dialog">
+                  <span class="task-card-header">
+                    <span class="task-card-source"><span class="task-card-icon" aria-hidden="true">🧪</span><span class="task-card-project">Developer Tools</span><span class="task-card-sep" aria-hidden="true">·</span><span class="task-card-id">ENG-239</span></span>
+                    <span class="task-card-state"></span>
+                  </span>
+                  <span class="task-card-title">Navigate service rows with arrow keys</span>
+                </button>
+                <template data-task-details>
+                  <p>Arrow keys now move focus through the service table in its current sorted order. Enter opens the focused service, and closing its details restores focus to that row.</p>
+                  <dl class="task-card-facts"><div><dt>Owner</dt><dd>Developer experience team</dd></div><div><dt>Completed</dt><dd><time datetime="2026-09-04T15:20:00Z">04 Sep 2026, 15:20 UTC</time></dd></div></dl>
+                </template>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 12: Alerts & Toasts -->
+      <section class="component-section" id="alerts" aria-labelledby="heading-alerts">
+        <header class="section-header">
+          <h2 class="section-index" id="heading-alerts">12 Alerts, Callouts &amp; Toasts</h2>
+        </header>
+        <div class="showcase-card">
+          <div class="showcase-group">
+            <div class="callout callout-info">
+              <div><strong>Scheduled Maintenance:</strong> Global database schema migration is scheduled for Sunday 02:00 UTC. No downtime expected.</div>
+            </div>
+            <div class="callout callout-caution">
+              <div><strong>Telemetry Delay:</strong> Regional metrics from eu-west-1 are trailing by approximately 180 seconds due to network throttling.</div>
+            </div>
+            <div class="callout callout-danger">
+              <div><strong>Outage Detected:</strong> Connection pool exhaustion on payment-db-primary. Automated failover initiated.</div>
+            </div>
+          </div>
+
+          <div class="showcase-group">
+            <div class="row-wrap">
+              <button class="btn btn-secondary" id="btnSpawnToast" type="button">Trigger Toast Notification</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 13: Color Semantics -->
+      <section class="component-section" id="colors" aria-labelledby="heading-colors">
+        <header class="section-header">
+          <h2 class="section-index" id="heading-colors">13 Color Semantics</h2>
+        </header>
+        <dl class="color-token-grid">
+          <div class="color-token">
+            <span class="color-swatch" style="--swatch: var(--canvas);" aria-hidden="true"></span>
+            <div class="color-token-copy">
+              <dt class="color-token-name">--canvas</dt>
+              <dd class="color-token-meaning">Viewport background</dd>
+              <dd class="color-token-values"><span>Dark #080b0d</span><span>Light #ecefec</span></dd>
+            </div>
+          </div>
+          <div class="color-token">
+            <span class="color-swatch" style="--swatch: var(--surface);" aria-hidden="true"></span>
+            <div class="color-token-copy">
+              <dt class="color-token-name">--surface</dt>
+              <dd class="color-token-meaning">Controls and bounded surfaces</dd>
+              <dd class="color-token-values"><span>Dark #11171b</span><span>Light #f7f8f5</span></dd>
+            </div>
+          </div>
+          <div class="color-token">
+            <span class="color-swatch" style="--swatch: var(--surface-raised);" aria-hidden="true"></span>
+            <div class="color-token-copy">
+              <dt class="color-token-name">--surface-raised</dt>
+              <dd class="color-token-meaning">Overlays and active rows</dd>
+              <dd class="color-token-values"><span>Dark #151d21</span><span>Light #ffffff</span></dd>
+            </div>
+          </div>
+          <div class="color-token">
+            <span class="color-swatch" style="--swatch: var(--ink);" aria-hidden="true"></span>
+            <div class="color-token-copy">
+              <dt class="color-token-name">--ink</dt>
+              <dd class="color-token-meaning">Body text and data values</dd>
+              <dd class="color-token-values"><span>Dark #dbe3e6</span><span>Light #172027</span></dd>
+            </div>
+          </div>
+          <div class="color-token">
+            <span class="color-swatch" style="--swatch: var(--ink-strong);" aria-hidden="true"></span>
+            <div class="color-token-copy">
+              <dt class="color-token-name">--ink-strong</dt>
+              <dd class="color-token-meaning">Headings and selected values</dd>
+              <dd class="color-token-values"><span>Dark #f3f6f5</span><span>Light #0a0d0f</span></dd>
+            </div>
+          </div>
+          <div class="color-token">
+            <span class="color-swatch" style="--swatch: var(--muted);" aria-hidden="true"></span>
+            <div class="color-token-copy">
+              <dt class="color-token-name">--muted</dt>
+              <dd class="color-token-meaning">Secondary metadata and labels</dd>
+              <dd class="color-token-values"><span>Dark #849094</span><span>Light #536168</span></dd>
+            </div>
+          </div>
+          <div class="color-token">
+            <span class="color-swatch" style="--swatch: var(--faint);" aria-hidden="true"></span>
+            <div class="color-token-copy">
+              <dt class="color-token-name">--faint</dt>
+              <dd class="color-token-meaning">Placeholders and inactive icons</dd>
+              <dd class="color-token-values"><span>Dark #566166</span><span>Light #778287</span></dd>
+            </div>
+          </div>
+          <div class="color-token">
+            <span class="color-swatch" style="--swatch: var(--line);" aria-hidden="true"></span>
+            <div class="color-token-copy">
+              <dt class="color-token-name">--line</dt>
+              <dd class="color-token-meaning">Borders and row dividers</dd>
+              <dd class="color-token-values"><span>Dark #263137</span><span>Light #c8d1d0</span></dd>
+            </div>
+          </div>
+          <div class="color-token">
+            <span class="color-swatch" style="--swatch: var(--line-strong);" aria-hidden="true"></span>
+            <div class="color-token-copy">
+              <dt class="color-token-name">--line-strong</dt>
+              <dd class="color-token-meaning">Active and overlay boundaries</dd>
+              <dd class="color-token-values"><span>Dark #3a4a51</span><span>Light #9dacab</span></dd>
+            </div>
+          </div>
+          <div class="color-token">
+            <span class="color-swatch" style="--swatch: var(--action-primary);" aria-hidden="true"></span>
+            <div class="color-token-copy">
+              <dt class="color-token-name">--action-primary</dt>
+              <dd class="color-token-meaning">Primary action fill</dd>
+              <dd class="color-token-values"><span>Dark #26343a</span><span>Light #d5dcdb</span></dd>
+            </div>
+          </div>
+          <div class="color-token">
+            <span class="color-swatch" style="--swatch: var(--action-primary-hover);" aria-hidden="true"></span>
+            <div class="color-token-copy">
+              <dt class="color-token-name">--action-primary-hover</dt>
+              <dd class="color-token-meaning">Hovered primary action fill</dd>
+              <dd class="color-token-values"><span>Dark #314249</span><span>Light #c5cfce</span></dd>
+            </div>
+          </div>
+          <div class="color-token">
+            <span class="color-swatch" style="--swatch: var(--control-selected);" aria-hidden="true"></span>
+            <div class="color-token-copy">
+              <dt class="color-token-name">--control-selected</dt>
+              <dd class="color-token-meaning">Selected control fill</dd>
+              <dd class="color-token-values"><span>Dark #66777e</span><span>Light #596970</span></dd>
+            </div>
+          </div>
+          <div class="color-token">
+            <span class="color-swatch" style="--swatch: var(--control-selected-hover);" aria-hidden="true"></span>
+            <div class="color-token-copy">
+              <dt class="color-token-name">--control-selected-hover</dt>
+              <dd class="color-token-meaning">Hovered selected control fill</dd>
+              <dd class="color-token-values"><span>Dark #74868d</span><span>Light #4b5c64</span></dd>
+            </div>
+          </div>
+          <div class="color-token">
+            <span class="color-swatch" style="--swatch: var(--focus);" aria-hidden="true"></span>
+            <div class="color-token-copy">
+              <dt class="color-token-name">--focus</dt>
+              <dd class="color-token-meaning">Keyboard focus only</dd>
+              <dd class="color-token-values"><span>Dark #9cc8ff</span><span>Light #005fcc</span></dd>
+            </div>
+          </div>
+          <div class="color-token">
+            <span class="color-swatch" style="--swatch: var(--accent); --swatch-soft: var(--accent-soft);" aria-hidden="true"><span class="color-swatch-soft"></span></span>
+            <div class="color-token-copy">
+              <dt class="color-token-name">--accent</dt>
+              <dd class="color-token-meaning">Observed data</dd>
+              <dd class="color-token-values"><span>Dark #62c8d8 · soft 12%</span><span>Light #006f7c · soft 10%</span></dd>
+            </div>
+          </div>
+          <div class="color-token" data-tone="good">
+            <span class="color-swatch" style="--swatch: var(--good); --swatch-soft: var(--good-soft);" aria-hidden="true"><span class="color-swatch-soft"></span></span>
+            <div class="color-token-copy">
+              <dt class="color-token-name">--good</dt>
+              <dd class="color-token-meaning">Healthy or successful</dd>
+              <dd class="color-token-values"><span>Dark #79c99e · soft 14%</span><span>Light #1d6846 · soft 12%</span></dd>
+            </div>
+          </div>
+          <div class="color-token" data-tone="caution">
+            <span class="color-swatch" style="--swatch: var(--caution); --swatch-soft: var(--caution-soft);" aria-hidden="true"><span class="color-swatch-soft"></span></span>
+            <div class="color-token-copy">
+              <dt class="color-token-name">--caution</dt>
+              <dd class="color-token-meaning">Warning or degraded</dd>
+              <dd class="color-token-values"><span>Dark #d6ad63 · soft 14%</span><span>Light #805600 · soft 12%</span></dd>
+            </div>
+          </div>
+          <div class="color-token" data-tone="danger">
+            <span class="color-swatch" style="--swatch: var(--danger); --swatch-soft: var(--danger-soft);" aria-hidden="true"><span class="color-swatch-soft"></span></span>
+            <div class="color-token-copy">
+              <dt class="color-token-name">--danger</dt>
+              <dd class="color-token-meaning">Error, outage, or destructive</dd>
+              <dd class="color-token-values"><span>Dark #df7e78 · soft 14%</span><span>Light #9a332f · soft 12%</span></dd>
+            </div>
+          </div>
+          <div class="color-token">
+            <span class="color-swatch" style="--swatch: var(--derived); --swatch-soft: var(--derived-soft);" aria-hidden="true"><span class="color-swatch-soft"></span></span>
+            <div class="color-token-copy">
+              <dt class="color-token-name">--derived</dt>
+              <dd class="color-token-meaning">Estimated, modeled, or synthetic</dd>
+              <dd class="color-token-values"><span>Dark #b9aaef · soft 14%</span><span>Light #63559b · soft 12%</span></dd>
+            </div>
+          </div>
+        </dl>
+      </section>
+
+      <!-- SECTION 14: Budget Map -->
+      <section class="component-section" id="budget-map" aria-labelledby="heading-budget-map">
+        <header class="section-header">
+          <h2 class="section-index" id="heading-budget-map">14 Budget Map</h2>
+        </header>
+        <div class="budget-map-demo-header">
+          <div class="budget-map-demo-title-row">
+            <div class="budget-map-demo-controls">
+              <div class="range-control budget-map-range-control">
+                <div class="range-control-heading">
+                  <label for="tiltSlider1">Overage tilt</label>
+                  <output class="range-output" id="tiltVal1" for="tiltSlider1">20%</output>
+                </div>
+                <input class="range-slider range-slider-precision" id="tiltSlider1" type="range" min="0" max="1000" step="5" value="20" autocomplete="off" data-range-output="tiltVal1" data-range-suffix="%" data-range-aria-unit="percent" data-range-scrub-status="tiltScrubStatus1" aria-label="Overage tilt intensity for dynamic perspective" aria-valuetext="20 percent" aria-describedby="tiltSliderHint1">
+                <span class="sr-only" id="tiltSliderHint1">While dragging, move up or down for finer adjustment. Double-click the thumb or press Enter to type a value</span>
+                <span class="sr-only" id="tiltScrubStatus1" aria-live="polite">Normal speed</span>
+              </div>
+              <div class="range-control budget-map-range-control">
+                <div class="range-control-heading">
+                  <label for="compressSlider1">Bar compression</label>
+                  <output class="range-output" id="compressVal1" for="compressSlider1">0%</output>
+                </div>
+                <input class="range-slider range-slider-precision" id="compressSlider1" type="range" min="0" max="1000" step="5" value="0" autocomplete="off" data-range-output="compressVal1" data-range-suffix="%" data-range-aria-unit="percent" data-range-scrub-status="compressScrubStatus1" aria-label="Baseline bar compression for dynamic perspective" aria-valuetext="0 percent" aria-describedby="compressSliderHint1">
+                <span class="sr-only" id="compressSliderHint1">While dragging, move up or down for finer adjustment. Double-click the thumb or press Enter to type a value</span>
+                <span class="sr-only" id="compressScrubStatus1" aria-live="polite">Normal speed</span>
+              </div>
+              <div class="range-control budget-map-range-control">
+                <div class="range-control-heading">
+                  <label for="severitySlider1">Overage severity</label>
+                  <output class="range-output" id="severityVal1" for="severitySlider1">80%</output>
+                </div>
+                <input class="range-slider range-slider-precision" id="severitySlider1" type="range" min="0" max="1000" step="5" value="80" autocomplete="off" data-range-output="severityVal1" data-range-suffix="%" data-range-aria-unit="percent" data-range-scrub-status="severityScrubStatus1" aria-label="Overage severity relationship strength with bar compression" aria-valuetext="80 percent" aria-describedby="severitySliderHint1">
+                <span class="sr-only" id="severitySliderHint1">While dragging, move up or down for finer adjustment. Double-click the thumb or press Enter to type a value</span>
+                <span class="sr-only" id="severityScrubStatus1" aria-live="polite">Normal speed</span>
+              </div>
+              <label class="control-row budget-map-toggle-wrap" for="compressNonOverage1">
+                <input class="sr-only switch-input" type="checkbox" role="switch" id="compressNonOverage1" autocomplete="off" />
+                <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                <span class="budget-map-toggle-label">Compress non-overages</span>
+              </label>
+            </div>
+          </div>
+        </div>
+        <div class="budget-map-examples">
+          <div id="budgetMapWithinLimitExample"></div>
+          <div id="budgetMapExample"></div>
+          <div id="budgetMapOverrunIncrementsExample"></div>
+        </div>
+      </section>
+
+      <!-- SECTION 15: Realtime Monitoring -->
+      <section class="component-section" id="realtime-monitor" aria-labelledby="heading-realtime-monitor">
+        <header class="section-header">
+          <h2 class="section-index" id="heading-realtime-monitor">15 Realtime Monitoring</h2>
+        </header>
+        <form class="monitor-catalog-controls" role="region" aria-label="Simulation controls" autocomplete="off" onsubmit="return false;">
+          <label class="monitor-control-field" for="monitorTickspeed">
+            <span class="monitor-control-header">
+              <span class="monitor-control-label">Tick speed</span>
+              <output class="monitor-control-output" id="monitorTickspeedOutput" for="monitorTickspeed">1.0x (1.0s)</output>
+            </span>
+            <input class="monitor-control-slider" id="monitorTickspeed" type="range" min="0" max="4" step="1" value="2" autocomplete="off" aria-valuetext="1.0x (1.0s)">
+          </label>
+          <label class="monitor-control-field" for="monitorEventFreq">
+            <span class="monitor-control-header">
+              <span class="monitor-control-label">Severe events</span>
+              <output class="monitor-control-output" id="monitorEventFreqOutput" for="monitorEventFreq">Normal</output>
+            </span>
+            <input class="monitor-control-slider" id="monitorEventFreq" type="range" min="0" max="4" step="1" value="2" autocomplete="off" aria-valuetext="Normal">
+          </label>
+        </form>
+        <div class="monitor-catalog-examples">
+          <div class="monitor-catalog-example">
+            <h3 class="monitor-catalog-heading" id="heading-realtime-sparkline">Sparkline</h3>
+            <div id="realtimeMonitorExample"></div>
+          </div>
+          <div class="monitor-catalog-example">
+            <h3 class="monitor-catalog-heading" id="heading-realtime-heatstrip">Heat strip</h3>
+            <div id="realtimeMonitorHeatstripExample"></div>
+          </div>
+          <div class="monitor-catalog-example">
+            <h3 class="monitor-catalog-heading" id="heading-realtime-arc">Arc gauge</h3>
+            <div id="realtimeMonitorArcExample"></div>
+          </div>
+          <div class="monitor-catalog-example">
+            <h3 class="monitor-catalog-heading" id="heading-realtime-arc-peak">Arc gauge with peak hold</h3>
+            <div id="realtimeMonitorArcPeakExample"></div>
+          </div>
+          <div class="monitor-catalog-example">
+            <h3 class="monitor-catalog-heading" id="heading-realtime-services">Service timelines</h3>
+            <div id="realtimeMonitorServicesExample"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 16: Weather -->
+      <section class="component-section" id="weather" aria-labelledby="heading-weather">
+        <header class="section-header">
+          <h2 class="section-index" id="heading-weather">16 Weather</h2>
+        </header>
+        <div class="weather-catalog-layout">
+          <div class="weather-catalog-preview" id="weatherExample"></div>
+          <form class="weather-catalog-controls" aria-label="Weather preview controls" autocomplete="off">
+            <fieldset class="weather-catalog-field">
+              <legend>Weather</legend>
+              <div class="weather-catalog-choices">
+                <button class="btn btn-secondary" type="button" data-weather-condition="clear" aria-pressed="true">Clear</button>
+                <button class="btn btn-secondary" type="button" data-weather-condition="cloudy" aria-pressed="false">Cloudy</button>
+                <button class="btn btn-secondary" type="button" data-weather-condition="rain" aria-pressed="false">Rain</button>
+                <button class="btn btn-secondary" type="button" data-weather-condition="snow" aria-pressed="false">Snow</button>
+              </div>
+            </fieldset>
+            <div class="weather-catalog-ranges">
+              <div class="range-control">
+                <div class="range-control-heading">
+                  <label for="weatherTime">Time of day</label>
+                  <output class="range-output" id="weatherTimeOutput" for="weatherTime">14:00</output>
+                </div>
+                <input class="range-slider" id="weatherTime" type="range" min="0" max="1425" step="15" value="840" autocomplete="off" aria-describedby="weatherDaylightReference">
+                <span class="weather-catalog-hint" id="weatherDaylightReference">Sunrise 06:30 · Sunset 19:00</span>
+              </div>
+              <div class="range-control">
+                <div class="range-control-heading">
+                  <label for="weatherTemperature">Temperature</label>
+                  <output class="range-output" id="weatherTemperatureOutput" for="weatherTemperature">21°C</output>
+                </div>
+                <input class="range-slider" id="weatherTemperature" type="range" min="0" max="40" step="1" value="21" autocomplete="off" aria-describedby="weatherAverageReference">
+                <span class="weather-catalog-hint" id="weatherAverageReference">Previous 3 days: 22°C average</span>
+              </div>
+              <div class="range-control">
+                <div class="range-control-heading">
+                  <label for="weatherUvIndex">UV index</label>
+                  <output class="range-output" id="weatherUvIndexOutput" for="weatherUvIndex">4</output>
+                </div>
+                <input class="range-slider" id="weatherUvIndex" type="range" min="0" max="12" step="0.5" value="4" autocomplete="off" aria-describedby="weatherUvReference">
+                <span class="weather-catalog-hint" id="weatherUvReference">Yellow from 3 · Red from 8</span>
+              </div>
+              <div class="range-control">
+                <div class="range-control-heading">
+                  <label for="weatherRainChance">Rain chance</label>
+                  <output class="range-output" id="weatherRainChanceOutput" for="weatherRainChance">35%</output>
+                </div>
+                <input class="range-slider" id="weatherRainChance" type="range" min="0" max="100" step="5" value="35" autocomplete="off" aria-describedby="weatherRainReference">
+                <span class="weather-catalog-hint" id="weatherRainReference">Yellow from 50% · Red from 80%</span>
+              </div>
+            </div>
+            <div class="weather-catalog-toggles">
+              <label class="control-row weather-catalog-toggle" for="weatherHour12">
+                <input class="sr-only switch-input" id="weatherHour12" type="checkbox" role="switch" aria-controls="weatherExample weatherTimeOutput weatherDaylightReference" autocomplete="off">
+                <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                <span>Use 12-hour time</span>
+              </label>
+              <label class="control-row weather-catalog-toggle" for="weatherShowSunTimes">
+                <input class="sr-only switch-input" id="weatherShowSunTimes" type="checkbox" role="switch" aria-controls="weatherExample" checked autocomplete="off">
+                <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                <span>Sunrise and sunset times</span>
+              </label>
+              <label class="control-row weather-catalog-toggle" for="weatherShowUvIndex">
+                <input class="sr-only switch-input" id="weatherShowUvIndex" type="checkbox" role="switch" aria-controls="weatherExample" checked autocomplete="off">
+                <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                <span>UV index</span>
+              </label>
+              <label class="control-row weather-catalog-toggle" for="weatherShowRainChance">
+                <input class="sr-only switch-input" id="weatherShowRainChance" type="checkbox" role="switch" aria-controls="weatherExample" checked autocomplete="off">
+                <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                <span>Rain chance</span>
+              </label>
+            </div>
+            <div class="range-control weather-catalog-size">
+              <div class="range-control-heading">
+                <label for="weatherGlyphSize">Weather glyph size</label>
+                <output class="range-output" id="weatherGlyphSizeOutput" for="weatherGlyphSize">100%</output>
+              </div>
+              <input class="range-slider" id="weatherGlyphSize" type="range" min="50" max="200" step="5" value="100" autocomplete="off">
+            </div>
+            <fieldset class="weather-catalog-field">
+              <legend>Layout</legend>
+              <div class="weather-catalog-placements">
+                <button class="btn btn-secondary" type="button" data-weather-placement="right-icon-above" aria-pressed="true">Right · icon above</button>
+                <button class="btn btn-secondary" type="button" data-weather-placement="left-icon-above" aria-pressed="false">Left · icon above</button>
+                <button class="btn btn-secondary" type="button" data-weather-placement="right-icon-below" aria-pressed="false">Right · icon below</button>
+                <button class="btn btn-secondary" type="button" data-weather-placement="left-icon-below" aria-pressed="false">Left · icon below</button>
+                <button class="btn btn-secondary" type="button" data-weather-placement="stack-above" aria-pressed="false">Stack above</button>
+                <button class="btn btn-secondary" type="button" data-weather-placement="stack-below" aria-pressed="false">Stack below</button>
+              </div>
+            </fieldset>
+          </form>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <dialog class="spotlight-dialog" id="spotlightDialog" aria-label="Search and commands">
+    <div class="spotlight-search-field">
+      <label class="sr-only" id="spotlightInputLabel" for="spotlightInput">Search commands</label>
+      <svg class="icon spotlight-search-icon" aria-hidden="true"><use href="#lucide-search"></use></svg>
+      <input class="spotlight-input" id="spotlightInput" type="search" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-controls="spotlightResults" autocomplete="off" spellcheck="false" placeholder="Search commands">
+    </div>
+    <ul class="spotlight-results" id="spotlightResults" role="listbox" aria-label="Commands">
+      <li class="spotlight-option" id="spotlightJumpTo" role="option" aria-selected="false" data-spotlight-mode="commands" data-spotlight-action="jump-to" data-search="jump go navigate component section" data-shortcut-code="KeyJ" data-shortcut-key="J"><span class="spotlight-option-label">Jump to…</span><span class="spotlight-shortcut" aria-hidden="true"></span></li>
+      <li class="spotlight-option" id="spotlightExportMarkdown" role="option" aria-selected="false" data-spotlight-mode="commands" data-spotlight-action="export-markdown" data-search="export download markdown md" data-shortcut-code="KeyM" data-shortcut-key="M" data-shortcut-shift="true"><span class="spotlight-option-label">Export as Markdown</span><span class="spotlight-shortcut" aria-hidden="true"></span></li>
+      <li class="spotlight-option" id="spotlightExportPdf" role="option" aria-selected="false" data-spotlight-mode="commands" data-spotlight-action="export-pdf" data-search="export download print pdf" data-shortcut-code="KeyP" data-shortcut-key="P" data-shortcut-shift="true"><span class="spotlight-option-label">Export as PDF</span><span class="spotlight-shortcut" aria-hidden="true"></span></li>
+      <li class="spotlight-option" id="spotlightToggleTheme" role="option" aria-selected="false" data-spotlight-mode="commands" data-spotlight-action="toggle-theme" data-search="toggle switch dark light theme appearance" data-shortcut-code="KeyT" data-shortcut-key="T" data-shortcut-shift="true"><span class="spotlight-option-label">Toggle theme</span><span class="spotlight-shortcut" aria-hidden="true"></span></li>
+      <li class="spotlight-option" id="spotlightShortcuts" role="option" aria-selected="false" data-spotlight-mode="commands" data-spotlight-action="shortcuts" data-search="keyboard shortcuts keys commands help" data-shortcut-code="Slash" data-shortcut-key="/"><span class="spotlight-option-label">Keyboard shortcuts</span><span class="spotlight-shortcut" aria-hidden="true"></span></li>
+      <li class="spotlight-option" id="spotlightButtons" role="option" aria-selected="false" data-spotlight-mode="jump" data-spotlight-target="#buttons" data-search="buttons actions triggers" data-shortcut-code="Digit1" data-shortcut-key="1" hidden><span class="spotlight-option-label">01 Buttons &amp; Actions</span><span class="spotlight-shortcut" aria-hidden="true"></span></li>
+      <li class="spotlight-option" id="spotlightDropdowns" role="option" aria-selected="false" data-spotlight-mode="jump" data-spotlight-target="#dropdowns" data-search="dropdowns menus comboboxes" data-shortcut-code="Digit2" data-shortcut-key="2" hidden><span class="spotlight-option-label">02 Dropdowns &amp; Menus</span><span class="spotlight-shortcut" aria-hidden="true"></span></li>
+      <li class="spotlight-option" id="spotlightInputs" role="option" aria-selected="false" data-spotlight-mode="jump" data-spotlight-target="#inputs" data-search="form inputs textareas validation" data-shortcut-code="Digit3" data-shortcut-key="3" hidden><span class="spotlight-option-label">03 Form Inputs &amp; Textareas</span><span class="spotlight-shortcut" aria-hidden="true"></span></li>
+      <li class="spotlight-option" id="spotlightSelection" role="option" aria-selected="false" data-spotlight-mode="jump" data-spotlight-target="#selection" data-search="selection controls checkboxes radios switches sliders range" data-shortcut-code="Digit4" data-shortcut-key="4" hidden><span class="spotlight-option-label">04 Selection Controls</span><span class="spotlight-shortcut" aria-hidden="true"></span></li>
+      <li class="spotlight-option" id="spotlightLabels" role="option" aria-selected="false" data-spotlight-mode="jump" data-spotlight-target="#labels" data-search="labels badges tags metadata" data-shortcut-code="Digit5" data-shortcut-key="5" hidden><span class="spotlight-option-label">05 Labels, Badges &amp; Metadata</span><span class="spotlight-shortcut" aria-hidden="true"></span></li>
+      <li class="spotlight-option" id="spotlightTables" role="option" aria-selected="false" data-spotlight-mode="jump" data-spotlight-target="#tables" data-search="tables data grids sorting" data-shortcut-code="Digit6" data-shortcut-key="6" hidden><span class="spotlight-option-label">06 Tables &amp; Data Grids</span><span class="spotlight-shortcut" aria-hidden="true"></span></li>
+      <li class="spotlight-option" id="spotlightCharts" role="option" aria-selected="false" data-spotlight-mode="jump" data-spotlight-target="#charts" data-search="charts graphics data visualization" data-shortcut-code="Digit7" data-shortcut-key="7" hidden><span class="spotlight-option-label">07 Charts &amp; Graphics</span><span class="spotlight-shortcut" aria-hidden="true"></span></li>
+      <li class="spotlight-option" id="spotlightDialogs" role="option" aria-selected="false" data-spotlight-mode="jump" data-spotlight-target="#dialogs" data-search="dialogs modals confirmation" data-shortcut-code="Digit8" data-shortcut-key="8" hidden><span class="spotlight-option-label">08 Dialogs &amp; Modals</span><span class="spotlight-shortcut" aria-hidden="true"></span></li>
+      <li class="spotlight-option" id="spotlightTooltips" role="option" aria-selected="false" data-spotlight-mode="jump" data-spotlight-target="#tooltips" data-search="tooltips popovers contextual help" data-shortcut-code="Digit9" data-shortcut-key="9" hidden><span class="spotlight-option-label">09 Tooltips &amp; Popovers</span><span class="spotlight-shortcut" aria-hidden="true"></span></li>
+      <li class="spotlight-option" id="spotlightNavigation" role="option" aria-selected="false" data-spotlight-mode="jump" data-spotlight-target="#navigation" data-search="navigation tabs breadcrumbs" data-shortcut-code="Digit0" data-shortcut-key="0" hidden><span class="spotlight-option-label">10 Navigation, Tabs &amp; Breadcrumbs</span><span class="spotlight-shortcut" aria-hidden="true"></span></li>
+      <li class="spotlight-option" id="spotlightCards" role="option" aria-selected="false" data-spotlight-mode="jump" data-spotlight-target="#cards" data-search="cards panels metrics tasks issues projects linear deadlines" data-shortcut-code="Digit1" data-shortcut-key="1" data-shortcut-shift="true" hidden><span class="spotlight-option-label">11 Cards &amp; Panels</span><span class="spotlight-shortcut" aria-hidden="true"></span></li>
+      <li class="spotlight-option" id="spotlightAlerts" role="option" aria-selected="false" data-spotlight-mode="jump" data-spotlight-target="#alerts" data-search="alerts toasts callouts notifications" data-shortcut-code="Digit2" data-shortcut-key="2" data-shortcut-shift="true" hidden><span class="spotlight-option-label">12 Alerts &amp; Toasts</span><span class="spotlight-shortcut" aria-hidden="true"></span></li>
+      <li class="spotlight-option" id="spotlightColors" role="option" aria-selected="false" data-spotlight-mode="jump" data-spotlight-target="#colors" data-search="colors palette tokens semantics meanings theme" data-shortcut-code="Digit3" data-shortcut-key="3" data-shortcut-shift="true" hidden><span class="spotlight-option-label">13 Color Semantics</span><span class="spotlight-shortcut" aria-hidden="true"></span></li>
+      <li class="spotlight-option" id="spotlightBudgetMap" role="option" aria-selected="false" data-spotlight-mode="jump" data-spotlight-target="#budget-map" data-search="budget map billing capacity quota spend forecast limit trajectory" data-shortcut-code="Digit4" data-shortcut-key="4" data-shortcut-shift="true" hidden><span class="spotlight-option-label">14 Budget Map</span><span class="spotlight-shortcut" aria-hidden="true"></span></li>
+      <li class="spotlight-option" id="spotlightRealtimeMonitor" role="option" aria-selected="false" data-spotlight-mode="jump" data-spotlight-target="#realtime-monitor" data-search="realtime live monitoring resources cpu memory network service status telemetry stream health history" data-shortcut-code="Digit5" data-shortcut-key="5" data-shortcut-shift="true" hidden><span class="spotlight-option-label">15 Realtime Monitoring</span><span class="spotlight-shortcut" aria-hidden="true"></span></li>
+      <li class="spotlight-option" id="spotlightWeather" role="option" aria-selected="false" data-spotlight-mode="jump" data-spotlight-target="#weather" data-search="weather thermometer temperature average forecast sun moon sunrise sunset glyph placement" data-shortcut-code="Digit6" data-shortcut-key="6" data-shortcut-shift="true" hidden><span class="spotlight-option-label">16 Weather</span><span class="spotlight-shortcut" aria-hidden="true"></span></li>
+      <li class="spotlight-empty" id="spotlightEmpty" role="presentation" hidden>No matching sections or commands</li>
+    </ul>
+    <span class="sr-only" id="spotlightStatus" aria-live="polite"></span>
+  </dialog>
+
+  <dialog class="modal-dialog shortcut-dialog" id="shortcutDialog" aria-labelledby="shortcutDialogTitle">
+    <div class="modal-header">
+      <h2 class="modal-title" id="shortcutDialogTitle">Keyboard shortcuts</h2>
+      <button class="btn-icon" id="btnCloseShortcuts" type="button" aria-label="Close keyboard shortcuts"><svg class="icon" aria-hidden="true"><use href="#lucide-x"></use></svg></button>
+    </div>
+    <div class="modal-body">
+      <dl class="shortcut-list">
+        <div class="shortcut-row">
+          <dt>Open search and commands</dt>
+          <dd class="shortcut-keys" data-shortcut-key="K" data-shortcut-modifier="command" data-control-space-alternative="true"></dd>
+        </div>
+        <div class="shortcut-row">
+          <dt>Jump to a component</dt>
+          <dd class="shortcut-keys" data-shortcut-key="J"></dd>
+        </div>
+        <div class="shortcut-row">
+          <dt>Export as Markdown</dt>
+          <dd class="shortcut-keys" data-shortcut-key="M" data-shortcut-shift="true"></dd>
+        </div>
+        <div class="shortcut-row">
+          <dt>Export as PDF</dt>
+          <dd class="shortcut-keys" data-shortcut-key="P" data-shortcut-shift="true"></dd>
+        </div>
+        <div class="shortcut-row">
+          <dt>Toggle theme</dt>
+          <dd class="shortcut-keys" data-shortcut-key="T" data-shortcut-shift="true"></dd>
+        </div>
+        <div class="shortcut-row">
+          <dt>Open shortcut reference</dt>
+          <dd class="shortcut-keys" data-shortcut-key="/"></dd>
+        </div>
+        <div class="shortcut-row">
+          <dt>Jump to sections 01–10</dt>
+          <dd class="shortcut-keys" data-shortcut-key="1–0"></dd>
+        </div>
+        <div class="shortcut-row">
+          <dt>Jump to Cards &amp; Panels</dt>
+          <dd class="shortcut-keys" data-shortcut-key="1" data-shortcut-shift="true"></dd>
+        </div>
+        <div class="shortcut-row">
+          <dt>Jump to Alerts &amp; Toasts</dt>
+          <dd class="shortcut-keys" data-shortcut-key="2" data-shortcut-shift="true"></dd>
+        </div>
+        <div class="shortcut-row">
+          <dt>Jump to Color Semantics</dt>
+          <dd class="shortcut-keys" data-shortcut-key="3" data-shortcut-shift="true"></dd>
+        </div>
+        <div class="shortcut-row">
+          <dt>Jump to Budget Map</dt>
+          <dd class="shortcut-keys" data-shortcut-key="4" data-shortcut-shift="true"></dd>
+        </div>
+        <div class="shortcut-row">
+          <dt>Jump to Realtime Monitoring</dt>
+          <dd class="shortcut-keys" data-shortcut-key="5" data-shortcut-shift="true"></dd>
+        </div>
+        <div class="shortcut-row">
+          <dt>Jump to Weather</dt>
+          <dd class="shortcut-keys" data-shortcut-key="6" data-shortcut-shift="true"></dd>
+        </div>
+        <div class="shortcut-row">
+          <dt>Previous component</dt>
+          <dd class="shortcut-keys" data-shortcut-key="↑"></dd>
+        </div>
+        <div class="shortcut-row">
+          <dt>Next component</dt>
+          <dd class="shortcut-keys" data-shortcut-key="↓"></dd>
+        </div>
+        <div class="shortcut-row">
+          <dt>Move through search results</dt>
+          <dd><kbd>↑</kbd><kbd>↓</kbd></dd>
+        </div>
+        <div class="shortcut-row">
+          <dt>Activate selected result</dt>
+          <dd><kbd>Enter</kbd></dd>
+        </div>
+        <div class="shortcut-row">
+          <dt>Move between table rows</dt>
+          <dd><kbd>↑</kbd><kbd>↓</kbd></dd>
+        </div>
+        <div class="shortcut-row">
+          <dt>Open selected row details</dt>
+          <dd><kbd>Enter</kbd><kbd>Space</kbd></dd>
+        </div>
+        <div class="shortcut-row"><dt>Inspect chart samples</dt><dd><kbd>←</kbd><kbd>→</kbd><kbd>Home</kbd><kbd>End</kbd></dd></div>
+        <div class="shortcut-row"><dt>Open chart explorer / pin sample</dt><dd><kbd>Enter</kbd><kbd>Space</kbd></dd></div>
+        <div class="shortcut-row"><dt>Zoom chart explorer</dt><dd><kbd>+</kbd><kbd>−</kbd></dd></div>
+        <div class="shortcut-row"><dt>Pan chart explorer</dt><dd><kbd>Shift</kbd><kbd>←</kbd><kbd>→</kbd></dd></div>
+        <div class="shortcut-row"><dt>Inspect budgets on the map</dt><dd><kbd>←</kbd><kbd>→</kbd><kbd>Home</kbd><kbd>End</kbd></dd></div>
+        <div class="shortcut-row"><dt>Open budget details and exact data</dt><dd><kbd>Enter</kbd><kbd>Space</kbd></dd></div>
+        <div class="shortcut-row"><dt>Pause and inspect monitoring history</dt><dd><kbd>←</kbd><kbd>→</kbd><kbd>Home</kbd><kbd>End</kbd></dd></div>
+        <div class="shortcut-row"><dt>Pause / resume monitoring</dt><dd><kbd>Enter</kbd><kbd>Space</kbd></dd></div>
+        <div class="shortcut-row"><dt>Resume monitoring / dismiss its readout</dt><dd><kbd>Esc</kbd></dd></div>
+        <div class="shortcut-row">
+          <dt>Close the current overlay</dt>
+          <dd><kbd>Esc</kbd></dd>
+        </div>
+      </dl>
+    </div>
+  </dialog>
+
+  <dialog class="modal-dialog toast-history-dialog" id="toastHistoryDialog" aria-labelledby="toastHistoryDialogTitle">
+    <div class="modal-header">
+      <h2 class="modal-title" id="toastHistoryDialogTitle">Toast history</h2>
+      <button class="btn-icon" id="btnCloseToastHistory" type="button" aria-label="Close toast history"><svg class="icon" aria-hidden="true"><use href="#lucide-x"></use></svg></button>
+    </div>
+    <div class="modal-body toast-history-body">
+      <ol class="toast-history-list" id="toastHistoryList"></ol>
+    </div>
+  </dialog>
+
+  <dialog class="modal-dialog service-details-dialog" id="serviceDetailsDialog" aria-labelledby="serviceDetailsTitle">
+    <div class="modal-header">
+      <h2 class="modal-title" id="serviceDetailsTitle">Service details</h2>
+      <button class="btn btn-icon" id="btnCloseServiceDetails" type="button" aria-label="Close" title="Close"><svg class="icon" aria-hidden="true" focusable="false"><use href="#lucide-x"></use></svg></button>
+    </div>
+    <div class="modal-body">
+      <dl class="service-details-list" aria-labelledby="serviceDetailsTitle">
+        <div><dt>Status</dt><dd data-service-detail="status"></dd></div>
+        <div><dt>Requests per minute</dt><dd class="service-detail-value" data-service-detail="rpm"></dd></div>
+        <div><dt>p95 latency</dt><dd class="service-detail-value" data-service-detail="latency"></dd></div>
+        <div><dt>Error rate</dt><dd class="service-detail-value" data-service-detail="errorRate"></dd></div>
+        <div><dt>Region</dt><dd class="service-detail-value" data-service-detail="region"></dd></div>
+        <div><dt>Team</dt><dd data-service-detail="team"></dd></div>
+        <div><dt>Release</dt><dd class="service-detail-value" data-service-detail="version"></dd></div>
+        <div><dt>Replicas</dt><dd class="service-detail-value" data-service-detail="replicas"></dd></div>
+      </dl>
+    </div>
+  </dialog>
+
+  <dialog class="modal-dialog chart-explorer-dialog" id="chartExplorerDialog" aria-labelledby="chartExplorerTitle">
+    <div class="modal-header chart-explorer-header">
+      <div>
+        <h2 class="modal-title" id="chartExplorerTitle">Latency explorer</h2>
+        <p class="chart-context">p95 latency · 4 September 2026 · UTC</p>
+      </div>
+      <button class="btn-icon" id="btnCloseChartExplorer" type="button" aria-label="Close" title="Close"><svg class="icon" aria-hidden="true"><use href="#lucide-x"></use></svg></button>
+    </div>
+    <div class="chart-explorer-body">
+      <div class="chart-toolbar">
+        <div class="chart-tabs" role="tablist" aria-label="Chart view">
+          <button class="chart-tab" id="chartPlotTab" type="button" role="tab" aria-selected="true" aria-controls="chartPlotPanel">Chart</button>
+          <button class="chart-tab" id="chartDataTab" type="button" role="tab" aria-selected="false" aria-controls="chartDataPanel" tabindex="-1">Exact data</button>
+        </div>
+        <button class="btn btn-quiet chart-control-button" id="chartReset" type="button">Reset view</button>
+      </div>
+      <div class="chart-range-toolbar">
+        <div class="chart-range-presets" role="group" aria-label="Time range">
+          <button class="chart-preset" type="button" data-chart-window="8" aria-pressed="true">Full range</button>
+          <button class="chart-preset" type="button" data-chart-window="4" aria-pressed="false">Last 30 min</button>
+          <button class="chart-preset" type="button" data-chart-window="2" aria-pressed="false">Last 15 min</button>
+        </div>
+        <div class="chart-zoom-controls" role="group" aria-label="Zoom and pan">
+          <button class="btn btn-quiet chart-control-button" id="chartPanEarlier" type="button">Earlier</button>
+          <button class="btn btn-secondary chart-control-button" id="chartZoomIn" type="button">Zoom in</button>
+          <button class="btn btn-secondary chart-control-button" id="chartZoomOut" type="button">Zoom out</button>
+          <button class="btn btn-quiet chart-control-button" id="chartPanLater" type="button">Later</button>
+        </div>
+      </div>
+      <div class="chart-workspace">
+        <div class="chart-main">
+          <div id="chartPlotPanel" role="tabpanel" aria-labelledby="chartPlotTab">
+            <div class="chart-frame" id="chartDetail">
+              <div class="chart-surface" id="chartDetailSurface" tabindex="0" role="group" aria-label="Explore latency samples" aria-describedby="chartDetailHelp">
+                <svg class="chart-svg" id="chartDetailSvg" role="img" aria-label="Observed and forecast latency in the selected time range"></svg>
+              </div>
+            </div>
+            <span class="sr-only" id="chartDetailHelp">Left and Right inspect samples. Home and End reach the endpoints. Plus and Minus zoom. Shift with Left or Right pans. Enter, Space, or clicking pins the current sample. Escape closes the explorer.</span>
+            <div class="chart-sample-bar">
+              <span id="chartSampleStatus">9 samples</span>
+              <button class="btn btn-quiet chart-control-button" id="chartUnpin" type="button" hidden>Unpin sample</button>
+            </div>
+          </div>
+          <div id="chartDataPanel" role="tabpanel" aria-labelledby="chartDataTab" hidden>
+            <div class="table-container chart-data-container" tabindex="0" role="region" aria-label="Exact latency data">
+              <table class="data-table" id="chartDataTable">
+                <caption class="sr-only">Exact plotted latency samples. Delta is forecast minus observed latency. Missing forecasts are unavailable, not zero.</caption>
+                <thead><tr><th scope="col"><button class="sort-th-btn" type="button" data-sort="text">Time (UTC) <span class="sort-indicator" aria-hidden="true"><svg class="icon"><use href="#lucide-arrow-up"></use></svg><span class="sort-priority"></span></span></button></th><th class="num" scope="col"><button class="sort-th-btn" type="button" data-sort="number">Observed (ms) <span class="sort-indicator" aria-hidden="true"><svg class="icon"><use href="#lucide-arrow-up"></use></svg><span class="sort-priority"></span></span></button></th><th class="num" scope="col"><button class="sort-th-btn" type="button" data-sort="number">Forecast (ms) <span class="sort-indicator" aria-hidden="true"><svg class="icon"><use href="#lucide-arrow-up"></use></svg><span class="sort-priority"></span></span></button></th><th class="num" scope="col"><button class="sort-th-btn" type="button" data-sort="number">Delta (ms) <span class="sort-indicator" aria-hidden="true"><svg class="icon"><use href="#lucide-arrow-up"></use></svg><span class="sort-priority"></span></span></button></th></tr></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="chart-range-fields" role="group" aria-label="Custom time range">
+            <label class="chart-range-field" for="chartRangeStart"><span>From <output id="chartRangeStartLabel" for="chartRangeStart">14:00:00</output></span><input id="chartRangeStart" type="range" min="0" max="7" value="0" step="1"></label>
+            <label class="chart-range-field" for="chartRangeEnd"><span>To <output id="chartRangeEndLabel" for="chartRangeEnd">15:00:00</output></span><input id="chartRangeEnd" type="range" min="1" max="8" value="8" step="1"></label>
+          </div>
+          <dl class="chart-stats" aria-label="Selected range statistics">
+            <div><dt>Observed mean</dt><dd id="chartObservedMean">—</dd></div>
+            <div><dt>Observed peak</dt><dd id="chartObservedPeak">—</dd></div>
+            <div><dt>Forecast mean</dt><dd id="chartForecastMean">—</dd></div>
+            <div><dt>Mean delta</dt><dd id="chartMeanDelta">—</dd></div>
+          </dl>
+        </div>
+        <aside class="chart-options" id="chartPlotOptions" aria-label="Plot controls">
+          <fieldset><legend>Series</legend><label class="control-row chart-choice"><input class="sr-only" type="checkbox" id="chartShowObserved" checked><span class="custom-checkbox" aria-hidden="true"><svg class="icon"><use href="#lucide-check"></use></svg></span><span>Observed</span></label><label class="control-row chart-choice"><input class="sr-only" type="checkbox" id="chartShowForecast" checked><span class="custom-checkbox" aria-hidden="true"><svg class="icon"><use href="#lucide-check"></use></svg></span><span>Forecast</span></label></fieldset>
+          <fieldset><legend>Display</legend><label class="control-row chart-choice"><input class="sr-only" type="radio" name="chartStyle" value="line" checked><span class="custom-radio" aria-hidden="true"></span><span>Line</span></label><label class="control-row chart-choice"><input class="sr-only" type="radio" name="chartStyle" value="area"><span class="custom-radio" aria-hidden="true"></span><span>Area</span></label></fieldset>
+          <fieldset><legend>Y axis</legend><label class="control-row chart-choice"><input class="sr-only" type="radio" name="chartScale" value="zero" checked><span class="custom-radio" aria-hidden="true"></span><span>Start at zero</span></label><label class="control-row chart-choice"><input class="sr-only" type="radio" name="chartScale" value="fit"><span class="custom-radio" aria-hidden="true"></span><span>Fit visible values</span></label></fieldset>
+          <fieldset><legend>Overlays</legend><label class="control-row chart-choice"><input class="sr-only" type="checkbox" id="chartShowGrid" checked><span class="custom-checkbox" aria-hidden="true"><svg class="icon"><use href="#lucide-check"></use></svg></span><span>Gridlines</span></label><label class="control-row chart-choice"><input class="sr-only" type="checkbox" id="chartShowPoints"><span class="custom-checkbox" aria-hidden="true"><svg class="icon"><use href="#lucide-check"></use></svg></span><span>Sample markers</span></label><label class="control-row chart-choice"><input class="sr-only" type="checkbox" id="chartShowTarget"><span class="custom-checkbox" aria-hidden="true"><svg class="icon"><use href="#lucide-check"></use></svg></span><span>Target line</span></label>
+            <label class="chart-target-field" for="chartTargetValue">Target (ms)<input class="input-field mono" id="chartTargetValue" type="number" min="0" max="60000" step="any" value="1000" disabled aria-describedby="chartTargetError"></label>
+            <span class="input-error" id="chartTargetError" role="alert" hidden>Enter a target between 0 and 60,000 ms</span>
+          </fieldset>
+        </aside>
+      </div>
+    </div>
+    <div class="chart-explorer-footer">
+      <span class="chart-range-status" id="chartRangeStatus" role="status">9 samples · 14:00–15:00 UTC</span>
+      <div class="chart-export-actions"><label class="control-row chart-choice"><input class="sr-only" type="checkbox" id="chartExportAll"><span class="custom-checkbox" aria-hidden="true"><svg class="icon"><use href="#lucide-check"></use></svg></span><span>Full dataset</span></label>
+        <button class="btn btn-secondary" id="chartExportCsv" type="button">Export range CSV</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Toast Notification Tray -->
+  <div class="toast-container" id="toastContainer" aria-live="polite" aria-relevant="additions text"></div>
+
+  <!-- Classic scripts keep this reference runnable directly from index.html.
+       Load shared icons and toasts before their consumers. -->
+  <script src="shared/icons.js"></script>
+  <script src="components/toasts.js"></script>
+  <script src="shared/page.js"></script>
+  <script src="components/spotlight.js"></script>
+  <script src="components/buttons.js"></script>
+  <script src="components/dropdowns.js"></script>
+  <script src="components/forms.js"></script>
+  <script src="components/badges.js"></script>
+  <script src="components/tooltips.js"></script>
+  <script src="components/table-sorting.js"></script>
+  <script src="components/services-data.js"></script>
+  <script src="components/tables.js"></script>
+  <script src="components/charts-data.js"></script>
+  <script src="components/charts-plot.js"></script>
+  <script src="components/charts.js"></script>
+  <script src="components/budget-map-model.js"></script>
+  <script src="components/budget-map-logos.js"></script>
+  <script src="components/budget-map-plot.js"></script>
+  <script src="components/budget-map.js"></script>
+  <script src="components/budget-map-example.js"></script>
+  <script src="components/realtime-monitor-model.js"></script>
+  <script src="components/realtime-monitor-plot.js"></script>
+  <script src="components/realtime-monitor.js"></script>
+  <script src="components/realtime-monitor-example.js"></script>
+  <script src="components/weather.js"></script>
+  <script src="components/weather-example.js"></script>
+  <script src="components/dialogs.js"></script>
+  <script src="components/cards.js"></script>
+  <script src="components/navigation.js"></script>
+</body>
+</html>

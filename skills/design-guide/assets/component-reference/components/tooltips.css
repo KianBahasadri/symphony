@@ -1,0 +1,27 @@
+/* -------------------------------------------------------------
+   COMPONENT 9: Tooltips & Popovers
+   ------------------------------------------------------------- */
+.tooltip-wrapper {
+  position: relative;
+  display: inline-block;
+}
+
+.tooltip-bubble {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: max-content;
+  max-width: min(360px, calc(100vw - 24px));
+  background: var(--surface-raised);
+  color: var(--ink-strong);
+  border: 1px solid var(--line-strong);
+  padding: 5px 10px;
+  font-size: 12px;
+  border-radius: var(--radius-sm);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  box-shadow: var(--shadow-sm);
+  z-index: 30;
+}
+.tooltip-bubble[hidden] { display: none; }
