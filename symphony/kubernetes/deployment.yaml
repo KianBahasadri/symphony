@@ -40,6 +40,7 @@ spec:
             - {name: PIP_CACHE_DIR, value: /data/symphony/cache/pip}
             - {name: PNPM_STORE_DIR, value: /data/symphony/cache/pnpm}
             - {name: NPM_CONFIG_STORE_DIR, value: /data/symphony/cache/pnpm}
+            - {name: SYMPHONY_NTFY_URL, value: http://127.0.0.1:2586/symphony}
           resources:
             requests: {cpu: 250m, memory: 512Mi}
             limits: {cpu: "3", memory: 3Gi}
@@ -55,6 +56,35 @@ spec:
           volumeMounts:
             - {name: data, mountPath: /data}
             - {name: app-tmp, mountPath: /tmp}
+        - name: ntfy
+          image: docker.io/binwiederhier/ntfy:v2.28.0@sha256:6ef4b819f722fccdc036af611c4774cfdc2de821ab74fdd48bbf4c9d6f8973da
+          args:
+            - serve
+            - --listen-http=127.0.0.1:2586
+            - --behind-proxy
+            - --cache-file=/data/ntfy-cache.db
+            - --cache-duration=24h
+          securityContext:
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {cpu: 200m, memory: 128Mi}
+          readinessProbe:
+            exec:
+              command: [wget, -q, -O, /dev/null, -T, "2", http://127.0.0.1:2586/v1/health]
+            timeoutSeconds: 3
+          livenessProbe:
+            exec:
+              command: [wget, -q, -O, /dev/null, -T, "2", http://127.0.0.1:2586/v1/health]
+            timeoutSeconds: 3
+            failureThreshold: 6
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: ntfy-tmp, mountPath: /tmp}
         - name: tailscale
           image: tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4
           securityContext:
@@ -95,4 +125,6 @@ spec:
         - name: app-tmp
           emptyDir: {}
         - name: tailscale-tmp
+          emptyDir: {sizeLimit: 16Mi}
+        - name: ntfy-tmp
           emptyDir: {sizeLimit: 16Mi}

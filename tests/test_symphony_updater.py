@@ -994,11 +994,26 @@ class KubernetesManifestTests(unittest.TestCase):
         self.assertFalse(private_serve["AllowFunnel"]["${TS_CERT_DOMAIN}:443"])
         self.assertEqual(private_serve["Web"]["${TS_CERT_DOMAIN}:443"]["Handlers"]["/"]["Proxy"],
                          "http://127.0.0.1:8080")
+        self.assertFalse(private_serve["AllowFunnel"]["${TS_CERT_DOMAIN}:8443"])
+        self.assertEqual(private_serve["Web"]["${TS_CERT_DOMAIN}:8443"]["Handlers"]["/"]["Proxy"],
+                         "http://127.0.0.1:2586")
 
         symphony = load_manifests("deployment.yaml")[0]
+        containers = {c["name"]: c for c in symphony["spec"]["template"]["spec"]["containers"]}
         ports = {port["name"]: port["containerPort"]
-                 for port in symphony["spec"]["template"]["spec"]["containers"][0]["ports"]}
+                 for port in containers["symphony"]["ports"]}
         self.assertEqual(ports["webhook"], 8082)
+        sym_env = {item["name"]: item.get("value") for item in containers["symphony"]["env"]}
+        self.assertEqual(sym_env["SYMPHONY_NTFY_URL"], "http://127.0.0.1:2586/symphony")
+
+        ntfy = containers["ntfy"]
+        self.assertIn("@sha256:", ntfy["image"])
+        self.assertIn("--listen-http=127.0.0.1:2586", ntfy["args"])
+        self.assertEqual(ntfy["securityContext"]["runAsUser"], 10001)
+        self.assertEqual(ntfy["securityContext"]["runAsGroup"], 10001)
+        self.assertEqual(ntfy["securityContext"]["allowPrivilegeEscalation"], False)
+        self.assertEqual(ntfy["securityContext"]["readOnlyRootFilesystem"], True)
+        self.assertEqual(ntfy["securityContext"]["capabilities"], {"drop": ["ALL"]})
 
     def test_updater_rbac_and_pod_security_restricted(self):
         docs = load_manifests("updater.yaml")

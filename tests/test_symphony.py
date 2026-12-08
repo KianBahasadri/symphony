@@ -5721,8 +5721,14 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
     def test_http_shortcuts_export_endpoint_builds_valid_v90_import(self):
         import email.message
         import io
+        import re
         from uuid import UUID
-        from symphony.intake import HTTP_SHORTCUTS_TOKEN_VAR_ID
+        from symphony.intake import (
+            HTTP_SHORTCUTS_PAYLOAD_VAR_ID,
+            HTTP_SHORTCUTS_QUESTION_VAR_ID,
+            HTTP_SHORTCUTS_SESSION_VAR_ID,
+            HTTP_SHORTCUTS_TOKEN_VAR_ID,
+        )
 
         def get_export(*, headers=None):
             responses = []
@@ -5751,17 +5757,42 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(shortcut["timeout"], 180_000)
         self.assertEqual(shortcut["requestBodyType"], "custom_text")
         self.assertEqual(shortcut["contentType"], "application/json")
-        self.assertEqual(shortcut["bodyContent"], "{{payload}}")
+        self.assertEqual(shortcut["bodyContent"], f"{{{{{HTTP_SHORTCUTS_PAYLOAD_VAR_ID}}}}}")
         self.assertTrue(shortcut["runInForegroundService"])
         self.assertTrue(shortcut["quickSettingsTileShortcut"])
         self.assertEqual(shortcut["headers"], [{"key": "X-Symphony", "value": "1"}])
-        self.assertEqual(len(data["variables"]), 1)
-        text_var = data["variables"][0]
-        UUID(text_var["id"])
-        self.assertEqual(text_var["key"], "symphony_intake_text")
+        self.assertEqual(len(data["variables"]), 4)
+        vars_by_key = {v["key"]: v for v in data["variables"]}
+        self.assertEqual(
+            set(vars_by_key),
+            {
+                "symphony_intake_text",
+                "symphony_intake_session",
+                "symphony_intake_question",
+                "symphony_intake_payload",
+            },
+        )
+        for variable in data["variables"]:
+            UUID(variable["id"])
+        text_var = vars_by_key["symphony_intake_text"]
         self.assertEqual(text_var["type"], "text")
         self.assertTrue(text_var["isMultiline"])
         self.assertTrue(text_var["isShareText"])
+        self.assertEqual(vars_by_key["symphony_intake_session"]["id"], HTTP_SHORTCUTS_SESSION_VAR_ID)
+        self.assertEqual(vars_by_key["symphony_intake_session"]["type"], "constant")
+        self.assertEqual(vars_by_key["symphony_intake_session"]["value"], "")
+        self.assertEqual(vars_by_key["symphony_intake_question"]["id"], HTTP_SHORTCUTS_QUESTION_VAR_ID)
+        self.assertEqual(vars_by_key["symphony_intake_question"]["type"], "constant")
+        self.assertEqual(vars_by_key["symphony_intake_question"]["value"], "")
+        self.assertEqual(vars_by_key["symphony_intake_payload"]["id"], HTTP_SHORTCUTS_PAYLOAD_VAR_ID)
+        self.assertEqual(vars_by_key["symphony_intake_payload"]["type"], "constant")
+        self.assertTrue(vars_by_key["symphony_intake_payload"]["isExcludeValueFromExport"])
+        prepare_js = shortcut["codeOnPrepare"]
+        self.assertNotIn("try", prepare_js)
+        self.assertNotIn("catch", prepare_js)
+        referenced_vars = set(re.findall(r'(?:getVariable|setVariable)\("([^"]+)"', prepare_js))
+        self.assertTrue(referenced_vars)
+        self.assertLessEqual(referenced_vars, set(vars_by_key))
 
         status_local, data_local = get_export(headers={"Host": "127.0.0.1:8080"})
         self.assertEqual(status_local, 200)
@@ -5777,9 +5808,82 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
                 {"key": "Authorization", "value": f"Bearer {{{{{HTTP_SHORTCUTS_TOKEN_VAR_ID}}}}}"},
                 headers,
             )
+            self.assertEqual(len(data_tok["variables"]), 5)
             token_var = next(v for v in data_tok["variables"] if v["key"] == "symphony_intake_token")
             self.assertEqual(token_var["value"], "")
             self.assertTrue(token_var["isSecret"])
 
         status_bad, _ = get_export(headers={"Host": "evil.example/foo"})
         self.assertEqual(status_bad, 400)
+
+    async def test_intake_ntfy_push_handles_unicode_titles_and_click_headers(self):
+        import email.header
+        from symphony.intake import IntakeAgentResult, _push_ntfy_sync
+
+        sent = []
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, _limit=None):
+                return b'{"id":"ok"}'
+
+        def fake_urlopen(request, timeout=None):
+            sent.append((request, timeout))
+            return FakeResponse()
+
+        with patch("symphony.intake.urllib.request.urlopen", side_effect=fake_urlopen):
+            _push_ntfy_sync(
+                "http://127.0.0.1:2586/symphony",
+                "ntfy-tok",
+                "Created KIAN-902 — Ready 🚀\nExtra",
+                "Body text",
+                "https://linear.app/kian/issue/KIAN-902/ready",
+            )
+
+        self.assertEqual(len(sent), 1)
+        req, timeout = sent[0]
+        self.assertEqual(req.full_url, "http://127.0.0.1:2586/symphony")
+        self.assertEqual(req.get_method(), "POST")
+        self.assertEqual(timeout, 5)
+        self.assertEqual(req.headers["Authorization"], "Bearer ntfy-tok")
+        self.assertEqual(req.headers["Click"], "https://linear.app/kian/issue/KIAN-902/ready")
+        title_header = req.headers["Title"]
+        self.assertTrue(title_header.isascii())
+        self.assertNotIn("\n", title_header)
+        decoded_parts = email.header.decode_header(title_header)
+        decoded_title = "".join(
+            part.decode(charset or "utf-8") if isinstance(part, bytes) else part
+            for part, charset in decoded_parts
+        )
+        self.assertEqual(decoded_title, "Created KIAN-902 — Ready 🚀 Extra")
+        self.assertEqual(req.data, b"Body text")
+
+        sent.clear()
+
+        async def fake_run(prompt, env, *, model, session_id=None):
+            return IntakeAgentResult(
+                text="Created KIAN-903.",
+                session_id="ses_ntfy903",
+                notifications=({
+                    "title": "Created KIAN-903",
+                    "issueTitle": "Wire ntfy",
+                    "message": "Created in Symphony",
+                    "url": "https://linear.app/kian/issue/KIAN-903/wire-ntfy",
+                },),
+            )
+
+        with patch.dict(os.environ, {"SYMPHONY_NTFY_URL": "http://127.0.0.1:2586/symphony"}), \
+             patch("symphony.intake.urllib.request.urlopen", side_effect=fake_urlopen), \
+             patch.object(self.app.intake, "_run_opencode_intake", side_effect=fake_run):
+            await self.app.submit_intake({"text": "Wire ntfy"})
+
+        self.assertEqual(len(sent), 1)
+        submit_req, _ = sent[0]
+        self.assertEqual(submit_req.headers["Title"], "Created KIAN-903")
+        self.assertEqual(submit_req.headers["Click"], "https://linear.app/kian/issue/KIAN-903/wire-ntfy")
+        self.assertIn(b"Wire ntfy", submit_req.data)

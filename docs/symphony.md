@@ -504,7 +504,11 @@ Symphony's push-CI repository lock. The main deployment uses a single restricted
 pod (`runAsNonRoot`, UID `10001`, `readOnlyRootFilesystem: true`) and an OpenEBS
 local PVC at `/data/symphony` (`HOME=/data/symphony/home`). A private Tailscale
 Serve sidecar proxies the app's loopback listener (`127.0.0.1:8080`) over
-tailnet HTTPS. A separate restricted userspace Tailscale gateway exposes only
+tailnet HTTPS on port `443` and proxies a restricted `ntfy` sidecar
+(`127.0.0.1:2586`, persistent 24-hour SQLite cache at `/data/ntfy-cache.db`)
+over private tailnet HTTPS on port `8443` (`AllowFunnel: false` on both ports),
+wired into Symphony via `SYMPHONY_NTFY_URL=http://127.0.0.1:2586/symphony`. A
+separate restricted userspace Tailscale gateway exposes only
 an opaque Funnel route (`/webhooks/linear/<LINEAR_WEBHOOK_PATH_TOKEN>`,
 stored in Kubernetes Secrets rather than manifests) to the Symphony Service on port 8082.
 
@@ -611,9 +615,11 @@ laptop is asleep.
 
 While an intake request is running, `Symphony.idle()` returns `false` so
 `symphony-updater` waits before rolling the pod. On completion, Symphony
-refreshes its Linear issue cache immediately and optionally sends a push
-notification when `SYMPHONY_NTFY_URL` (and optional `SYMPHONY_NTFY_TOKEN`) is
-configured.
+refreshes its Linear issue cache immediately and pushes a notification with a
+one-tap Linear link to `SYMPHONY_NTFY_URL` (default `http://127.0.0.1:2586/symphony`
+on Guaranine, with optional `SYMPHONY_NTFY_TOKEN`). Subscribe in the Android
+`ntfy` app to server `https://symphony.<tailnet>.ts.net:8443`, topic `symphony`
+(or open `ntfy://symphony.<tailnet>.ts.net:8443/symphony`) while on Tailscale.
 
 ### Android HTTP Shortcuts configuration
 

@@ -39,12 +39,19 @@ HTTP_SHORTCUTS_VERSION = 90
 HTTP_SHORTCUTS_CATEGORY_ID = "c8f43b10-9a1e-4b2c-8d11-1a2b3c4d5e01"
 HTTP_SHORTCUTS_SHORTCUT_ID = "a7e29d44-5c3f-4a8e-9b21-2b3c4d5e6f02"
 HTTP_SHORTCUTS_TEXT_VAR_ID = "3f5f8d88-61a8-4f4c-98c0-6e9e8b9b6a01"
+HTTP_SHORTCUTS_SESSION_VAR_ID = "4a8c1f2e-7b3d-4e91-a210-3c4d5e6f7a02"
+HTTP_SHORTCUTS_QUESTION_VAR_ID = "9b2e6d14-8c5a-4f73-b421-4d5e6f7a8b03"
+HTTP_SHORTCUTS_PAYLOAD_VAR_ID = "6d1e9a40-3c7b-4f82-9e54-5e6f7a8b9c05"
 HTTP_SHORTCUTS_TOKEN_VAR_ID = "8c4d7e12-1b9a-4f3e-a765-9f8e7d6c5b04"
 HTTP_SHORTCUTS_PREPARE_JS = (
-    'const body = { text: getVariable("symphony_intake_text") };\n'
-    'try { const sessionId = getVariable("symphony_intake_session"); if (sessionId) body.sessionId = sessionId; } catch (e) {}\n'
-    'try { const question = getVariable("symphony_intake_question"); if (question) body.question = question; } catch (e) {}\n'
-    'setVariable("payload", JSON.stringify(body));'
+    'const text = getVariable("symphony_intake_text");\n'
+    'if (!text || !text.trim()) { abort(); }\n'
+    'const body = { text };\n'
+    'const sessionId = getVariable("symphony_intake_session");\n'
+    'if (sessionId) body.sessionId = sessionId;\n'
+    'const question = getVariable("symphony_intake_question");\n'
+    'if (question) body.question = question;\n'
+    'setVariable("symphony_intake_payload", JSON.stringify(body));'
 )
 HTTP_SHORTCUTS_SUCCESS_JS = (
     'const data = JSON.parse(response.body);\n'
@@ -140,6 +147,25 @@ def http_shortcuts_export(origin, *, require_token=False):
             "isShareText": True,
             "rememberValue": False,
         },
+        {
+            "id": HTTP_SHORTCUTS_SESSION_VAR_ID,
+            "key": "symphony_intake_session",
+            "type": "constant",
+            "value": "",
+        },
+        {
+            "id": HTTP_SHORTCUTS_QUESTION_VAR_ID,
+            "key": "symphony_intake_question",
+            "type": "constant",
+            "value": "",
+        },
+        {
+            "id": HTTP_SHORTCUTS_PAYLOAD_VAR_ID,
+            "key": "symphony_intake_payload",
+            "type": "constant",
+            "value": "",
+            "isExcludeValueFromExport": True,
+        },
     ]
     if require_token:
         headers.append({
@@ -174,7 +200,7 @@ def http_shortcuts_export(origin, *, require_token=False):
                         "url": f"{cleaned}/api/intake",
                         "requestBodyType": "custom_text",
                         "contentType": "application/json",
-                        "bodyContent": "{{payload}}",
+                        "bodyContent": f"{{{{{HTTP_SHORTCUTS_PAYLOAD_VAR_ID}}}}}",
                         "timeout": INTAKE_TIMEOUT_SECONDS * 1000,
                         "launcherShortcut": True,
                         "quickSettingsTileShortcut": True,
@@ -305,10 +331,18 @@ def parse_intake_response(output, *, error=None):
     return IntakeAgentResult(text, session_id, tuple(notifications), reply_question, error, tuple(usage))
 
 
+def _ntfy_header_value(value):
+    cleaned = " ".join(str(value or "").splitlines()).strip()[:200]
+    if cleaned.isascii():
+        return cleaned
+    encoded = base64.b64encode(cleaned.encode("utf-8")).decode("ascii")
+    return f"=?UTF-8?B?{encoded}?="
+
+
 def _push_ntfy_sync(url, token, title, body, click_url=""):
     headers = {
         "Content-Type": "text/plain; charset=utf-8",
-        "Title": title[:200],
+        "Title": _ntfy_header_value(title),
     }
     if click_url:
         headers["Click"] = click_url
