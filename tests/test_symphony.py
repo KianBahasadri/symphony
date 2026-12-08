@@ -5717,3 +5717,69 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
         bad = parse_intake_response("\n".join(bad_url_lines).encode("utf-8"))
         self.assertIsNotNone(bad.error)
         self.assertEqual(bad.notifications, ())
+
+    def test_http_shortcuts_export_endpoint_builds_valid_v90_import(self):
+        import email.message
+        import io
+        from uuid import UUID
+        from symphony.intake import HTTP_SHORTCUTS_TOKEN_VAR_ID
+
+        def get_export(*, headers=None):
+            responses = []
+            handler = Handler.__new__(Handler)
+            handler.path = "/api/intake/http-shortcuts.json"
+            handler.headers = email.message.Message()
+            for key, value in (headers or {}).items():
+                handler.headers[key] = value
+            handler.rfile = io.BytesIO()
+            handler.wfile = io.BytesIO()
+            handler.server = SimpleNamespace(app=self.app, loop=None)
+            handler.json_response = lambda data, status=200: responses.append((status, data))
+            handler.do_GET()
+            return responses[0]
+
+        status, data = get_export(headers={"Host": "symphony.tail3a78b9.ts.net"})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["version"], 90)
+        self.assertEqual(data["compatibilityVersion"], 90)
+        category = data["categories"][0]
+        shortcut = category["shortcuts"][0]
+        UUID(category["id"])
+        UUID(shortcut["id"])
+        self.assertEqual(shortcut["method"], "POST")
+        self.assertEqual(shortcut["url"], "https://symphony.tail3a78b9.ts.net/api/intake")
+        self.assertEqual(shortcut["timeout"], 180_000)
+        self.assertEqual(shortcut["requestBodyType"], "custom_text")
+        self.assertEqual(shortcut["contentType"], "application/json")
+        self.assertEqual(shortcut["bodyContent"], "{{payload}}")
+        self.assertTrue(shortcut["runInForegroundService"])
+        self.assertTrue(shortcut["quickSettingsTileShortcut"])
+        self.assertEqual(shortcut["headers"], [{"key": "X-Symphony", "value": "1"}])
+        self.assertEqual(len(data["variables"]), 1)
+        text_var = data["variables"][0]
+        UUID(text_var["id"])
+        self.assertEqual(text_var["key"], "symphony_intake_text")
+        self.assertEqual(text_var["type"], "text")
+        self.assertTrue(text_var["isMultiline"])
+        self.assertTrue(text_var["isShareText"])
+
+        status_local, data_local = get_export(headers={"Host": "127.0.0.1:8080"})
+        self.assertEqual(status_local, 200)
+        self.assertEqual(data_local["categories"][0]["shortcuts"][0]["url"], "http://127.0.0.1:8080/api/intake")
+
+        with patch.dict(os.environ, {"SYMPHONY_INTAKE_TOKEN": "super-secret-token"}):
+            status_tok, data_tok = get_export(headers={"Host": "symphony.tail3a78b9.ts.net"})
+            self.assertEqual(status_tok, 200)
+            serialized = json.dumps(data_tok)
+            self.assertNotIn("super-secret-token", serialized)
+            headers = data_tok["categories"][0]["shortcuts"][0]["headers"]
+            self.assertIn(
+                {"key": "Authorization", "value": f"Bearer {{{{{HTTP_SHORTCUTS_TOKEN_VAR_ID}}}}}"},
+                headers,
+            )
+            token_var = next(v for v in data_tok["variables"] if v["key"] == "symphony_intake_token")
+            self.assertEqual(token_var["value"], "")
+            self.assertTrue(token_var["isSecret"])
+
+        status_bad, _ = get_export(headers={"Host": "evil.example/foo"})
+        self.assertEqual(status_bad, 400)

@@ -27,7 +27,7 @@ from uuid import uuid4
 
 from .antigravity import Antigravity, KUBECTL_BRIDGE_SECONDS, TOOL_SPECS, is_usage_error
 from .execution import card_stage, execution_payload, history_summary
-from .intake import SESSION_ID_RE as INTAKE_SESSION_ID_RE, IntakeService
+from .intake import SESSION_ID_RE as INTAKE_SESSION_ID_RE, IntakeService, http_shortcuts_export
 from .issue_details import coordinator_markdown, issue_details, markdown, open_asset, read_repo_file
 from .metrics import render_metrics
 from .preview import TASK_ID_RE, byte_range, open_video
@@ -2001,6 +2001,17 @@ class Handler(BaseHTTPRequestHandler):
                     self.json_response(self.run_async(app.repo_file(repo, path), timeout=10))
                 except (ValueError, RuntimeError, OSError) as error:
                     self.json_response({"error": str(error) or "Could not preview this file."}, 400)
+            elif url.path == "/api/intake/http-shortcuts.json":
+                try:
+                    origin = self.intake_origin()
+                except ValueError as error:
+                    self.json_response({"error": str(error)}, 400)
+                    return
+                payload = http_shortcuts_export(
+                    origin,
+                    require_token=bool((os.environ.get("SYMPHONY_INTAKE_TOKEN") or "").strip()),
+                )
+                self.json_response(payload)
             elif url.path == "/api/linear-asset":
                 self.linear_asset(params.get("url", [""])[0])
             elif url.path == "/api/chat-image":
@@ -2014,6 +2025,22 @@ class Handler(BaseHTTPRequestHandler):
                 self.json_response({"error": "Page not found."}, 404)
         except (ValueError, RuntimeError, OSError) as error:
             self.json_response({"error": str(error)}, 503)
+
+    def intake_origin(self):
+        host = (self.headers.get("Host") or "").strip()
+        if not host or any(ord(ch) <= 32 or ch in "/\\@?#" for ch in host):
+            raise ValueError("Invalid Host header.")
+        forwarded = (self.headers.get("X-Forwarded-Proto") or "").split(",", 1)[0].strip().lower()
+        if forwarded in {"http", "https"}:
+            scheme = forwarded
+        elif host.startswith(("127.0.0.1", "localhost", "[::1]")):
+            scheme = "http"
+        else:
+            scheme = "https"
+        parsed = urlsplit(f"{scheme}://{host}")
+        if parsed.netloc != host or not parsed.hostname:
+            raise ValueError("Invalid Host header.")
+        return f"{scheme}://{host}"
 
     def valid_origin(self):
         origin = self.headers.get("Origin")

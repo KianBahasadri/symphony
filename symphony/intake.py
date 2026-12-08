@@ -35,6 +35,36 @@ RECENT_CONTEXT_AGE_SECONDS = 3600
 RECENT_CONTEXT_MAX_CHARS = 1500
 NTFY_TIMEOUT_SECONDS = 5
 SESSION_ID_RE = re.compile(r"ses_[A-Za-z0-9]+\Z")
+HTTP_SHORTCUTS_VERSION = 90
+HTTP_SHORTCUTS_CATEGORY_ID = "c8f43b10-9a1e-4b2c-8d11-1a2b3c4d5e01"
+HTTP_SHORTCUTS_SHORTCUT_ID = "a7e29d44-5c3f-4a8e-9b21-2b3c4d5e6f02"
+HTTP_SHORTCUTS_TEXT_VAR_ID = "3f5f8d88-61a8-4f4c-98c0-6e9e8b9b6a01"
+HTTP_SHORTCUTS_TOKEN_VAR_ID = "8c4d7e12-1b9a-4f3e-a765-9f8e7d6c5b04"
+HTTP_SHORTCUTS_PREPARE_JS = (
+    'const body = { text: getVariable("symphony_intake_text") };\n'
+    'try { const sessionId = getVariable("symphony_intake_session"); if (sessionId) body.sessionId = sessionId; } catch (e) {}\n'
+    'try { const question = getVariable("symphony_intake_question"); if (question) body.question = question; } catch (e) {}\n'
+    'setVariable("payload", JSON.stringify(body));'
+)
+HTTP_SHORTCUTS_SUCCESS_JS = (
+    'const data = JSON.parse(response.body);\n'
+    'if (data.status === "needs_reply" && data.sessionId && data.question) {\n'
+    '  const answer = prompt(data.question, "", { multiline: true });\n'
+    '  if (answer && answer.trim()) {\n'
+    '    enqueueShortcut("Linear Dictation", {\n'
+    '      symphony_intake_text: answer,\n'
+    '      symphony_intake_session: data.sessionId,\n'
+    '      symphony_intake_question: data.question,\n'
+    '    });\n'
+    '  }\n'
+    '} else if (data.url) {\n'
+    '  if (confirm((data.summary || "Updated Linear") + "\\n\\nOpen in Linear?")) {\n'
+    '    openUrl(data.url);\n'
+    '  }\n'
+    '} else {\n'
+    '  showDialog(data.summary || "Updated Linear", "Linear Dictation");\n'
+    '}'
+)
 FALLBACK_VOCABULARY = ("Clusterfork", "Symphony", "Guaranine", "KLEVER", "Codeview", "BioCadence", "Hex")
 ISSUE_METADATA_POLICY = """Every Symphony Linear issue, including agent-created and follow-up issues,
 must have an explicit priority (1 Urgent, 2 High, 3 Normal, or 4 Low) and an
@@ -89,6 +119,80 @@ def linear_url(value):
     return parsed.scheme == "https" and parsed.netloc == "linear.app" and bool(
         re.fullmatch(r"/[^/]+/(?:issue|project)/[^/]+(?:/[^?#]*)?", parsed.path)
     )
+
+
+def http_shortcuts_export(origin, *, require_token=False):
+    """Build an importable Android HTTP Request Shortcuts (v90) JSON payload."""
+    cleaned = (origin or "").strip().rstrip("/")
+    parsed = urlsplit(cleaned)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.path or parsed.query or parsed.fragment:
+        raise ValueError("Invalid Symphony origin for HTTP Shortcuts export.")
+
+    headers = [{"key": "X-Symphony", "value": "1"}]
+    variables = [
+        {
+            "id": HTTP_SHORTCUTS_TEXT_VAR_ID,
+            "key": "symphony_intake_text",
+            "type": "text",
+            "title": "Linear Dictation",
+            "message": "Dictate or type your Linear request",
+            "isMultiline": True,
+            "isShareText": True,
+            "rememberValue": False,
+        },
+    ]
+    if require_token:
+        headers.append({
+            "key": "Authorization",
+            "value": f"Bearer {{{{{HTTP_SHORTCUTS_TOKEN_VAR_ID}}}}}",
+        })
+        variables.append({
+            "id": HTTP_SHORTCUTS_TOKEN_VAR_ID,
+            "key": "symphony_intake_token",
+            "type": "constant",
+            "value": "",
+            "isSecret": True,
+            "isExcludeValueFromExport": True,
+        })
+
+    return {
+        "version": HTTP_SHORTCUTS_VERSION,
+        "compatibilityVersion": HTTP_SHORTCUTS_VERSION,
+        "categories": [
+            {
+                "id": HTTP_SHORTCUTS_CATEGORY_ID,
+                "name": "Symphony",
+                "layoutType": "linear_list",
+                "shortcuts": [
+                    {
+                        "id": HTTP_SHORTCUTS_SHORTCUT_ID,
+                        "executionType": "app",
+                        "name": "Linear Dictation",
+                        "description": "Dictate a Linear issue into Symphony over Tailscale",
+                        "iconName": "flat_color_rocket",
+                        "method": "POST",
+                        "url": f"{cleaned}/api/intake",
+                        "requestBodyType": "custom_text",
+                        "contentType": "application/json",
+                        "bodyContent": "{{payload}}",
+                        "timeout": INTAKE_TIMEOUT_SECONDS * 1000,
+                        "launcherShortcut": True,
+                        "quickSettingsTileShortcut": True,
+                        "runInForegroundService": True,
+                        "headers": headers,
+                        "responseHandling": {
+                            "uiType": "dialog",
+                            "successOutput": "none",
+                            "failureOutput": "detailed",
+                        },
+                        "codeOnPrepare": HTTP_SHORTCUTS_PREPARE_JS,
+                        "codeOnSuccess": HTTP_SHORTCUTS_SUCCESS_JS,
+                    },
+                ],
+            },
+        ],
+        "variables": variables,
+    }
 
 
 def _free_port():

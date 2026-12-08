@@ -617,22 +617,27 @@ configured.
 
 ### Android HTTP Shortcuts configuration
 
+With Tailscale connected on Android, import the preconfigured shortcut directly
+from Symphony:
+
+1. Open **HTTP Request Shortcuts** → **Import / Export** → **Import from URL**.
+2. Enter `https://symphony.<tailnet>.ts.net/api/intake/http-shortcuts.json`
+   (served only on the private Tailscale Serve port `8080`, never on public
+   Funnel; if `SYMPHONY_INTAKE_TOKEN` is set on Symphony, the export adds a
+   blank secret `symphony_intake_token` variable instead of embedding the
+   token).
+3. Place the imported **Linear Dictation** shortcut on your home screen, Quick
+   Settings tile, or side-button gesture. It preconfigures `POST /api/intake`,
+   `X-Symphony: 1`, JSON body escaping, a 180-second timeout, foreground
+   service execution, share-text capture, clickable Linear links on completion,
+   and inline follow-up reply prompts when Symphony returns `status: "needs_reply"`.
+
+Manual configuration fields (if setting up by hand):
+
 1. **Method & URL:** `POST https://symphony.<tailnet>.ts.net/api/intake`
 2. **Headers:**
    - `Content-Type: application/json`
    - `X-Symphony: 1`
    - Optional: `Authorization: Bearer <SYMPHONY_INTAKE_TOKEN>` if `SYMPHONY_INTAKE_TOKEN` is set in Symphony's environment.
-3. **Request body (Custom Text):**
-   ```json
-   {"text": "{voice_input}"}
-   ```
-   Create a **Text Input** variable named `voice_input` in HTTP Shortcuts (using
-   the Android keyboard microphone or voice-input prompt) and bind the shortcut
-   to a home-screen icon, Quick Settings tile, or side-button trigger. Optional
-   fields: `project` (non-binding project hint), `sessionId`, and `question`
-   (for replying when a previous call returned `status: "needs_reply"`).
-4. **Response handling:** The endpoint returns JSON with `status`
-   (`"completed"` or `"needs_reply"`), `summary`, `url` (first verified Linear
-   issue/project link), `issues`, `sessionId`, and `question` (when clarification
-   is needed). Display `$.summary` in a dialog/notification and open `$.url` on
-   tap.
+3. **Request body (Custom Text):** `{"text": "<dictated text>"}` (plus optional `project`, `sessionId`, and `question` for `needs_reply` follow-ups). Set the shortcut timeout to `180` seconds.
+4. **Response handling:** Returns JSON with `status` (`"completed"` or `"needs_reply"`), `summary`, `url` (first verified Linear issue/project link), `issues`, `sessionId`, and `question`.
