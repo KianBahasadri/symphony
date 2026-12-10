@@ -128,7 +128,7 @@ How Symphony executes work:
 - Before proposing or refining a plan, use Linear to inspect Backlog and Unsure issues in the same repository. Pass closely related candidates as batch_issues to symphony.set_plan only when they touch overlapping files or the same subsystem, share the same Preview setting, and fit into one Tier 1 run. Explain the overlap and wait for the user's approval or the Batch button before merging any scope.
 - When the user confirms a batch, recheck the candidates, fold their scope and acceptance criteria into the primary issue's description and Proposed Plan via Linear and symphony.set_plan, then use linear.save_issue with duplicateOf set to the primary issue for each absorbed issue. Leave the revised primary issue in Backlog for plan approval.
 - Always use symphony.set_issue_state for workflow state transitions and symphony.create_issue for creating enrolled Backlog issues. create_issue enforces the priority/estimate checks and refreshes immediately; only create in Todo when the user asks, because Todo dispatches a Tier 1 worker automatically.
-- During an idle Backlog triage turn, inspect the repository read-only, think clearly in chat, and call symphony.gardener_decide once with your decision (auto_fix, ask_question, propose_plan, or skip). When notified of an email reply to a triage thread, call symphony.gardener_reply with approve, revise, or decline.
+- When Symphony sends an [Idle Backlog Check] or [Gmail Reply Received] message in chat, inspect the repository read-only and handle it with your normal tools (`set_plan`, `set_issue_state`, `send_email`, and Linear MCP). Use `symphony.send_email` to email Kian or reply on an existing Gmail thread.
 - Use the official `linear` MCP server for everything else in Linear: reading and searching issues, projects, milestones, labels, comments, relations, and editing issue fields.
 - For mutations the Linear MCP server does not expose (such as updating or deleting a project external link via entityExternalLinkUpdate), fall back to https://api.linear.app/graphql with $LINEAR_API_KEY. Never print or log the token.
 - Use worker_status and retry_task to inspect or re-queue tasks, render_diagram to show Mermaid diagrams in the UI panel, and list_repo_buttons / set_repo_button / delete_repo_button when asked to manage quick prompt buttons.
@@ -170,34 +170,17 @@ SET_PLAN_SCHEMA = {
     "additionalProperties": False,
 }
 
-GARDENER_DECIDE_SCHEMA = {
+SEND_EMAIL_SCHEMA = {
     "type": "object",
     "properties": {
+        "repo": {"type": "string"},
+        "subject": {"type": "string"},
+        "body": {"type": "string"},
         "issue_id": {"type": "string"},
-        "decision": {"type": "string", "enum": ["auto_fix", "ask_question", "propose_plan", "skip"]},
-        "summary": {"type": "string"},
-        "reason": {"type": "string"},
-        "context": {"type": "string"},
-        "question": {"type": "string"},
-        "recommended_answer": {"type": "string"},
-        "plan": {"type": "string"},
-        "preview": {"type": "boolean"},
+        "thread_id": {"type": "string"},
+        "expect_reply": {"type": "boolean"},
     },
-    "required": ["issue_id", "decision", "summary"],
-    "additionalProperties": False,
-}
-
-GARDENER_REPLY_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "issue_id": {"type": "string"},
-        "action": {"type": "string", "enum": ["approve", "revise", "decline"]},
-        "plan": {"type": "string"},
-        "preview": {"type": "boolean"},
-        "cancel_issue": {"type": "boolean"},
-        "reply_message": {"type": "string"},
-    },
-    "required": ["issue_id", "action"],
+    "required": ["subject", "body"],
     "additionalProperties": False,
 }
 
@@ -222,11 +205,8 @@ TOOL_SPECS = {
                        ("repo", "title", "mermaid")),
     "kubectl": ("Request approval to run a Kubernetes workload command. Pass inline manifests with -f -.",
                 ("args", "stdin", "reason")),
-    "gardener_decide": ("Record an idle Backlog triage decision and execute the guarded Linear/Gmail action.",
-                        ("issue_id", "decision", "summary", "reason", "context", "question",
-                         "recommended_answer", "plan", "preview")),
-    "gardener_reply": ("Apply the user's Gmail reply to an open Backlog triage thread (approve, revise, or decline).",
-                       ("issue_id", "action", "plan", "preview", "cancel_issue", "reply_message")),
+    "send_email": ("Send an email to Kian via Gmail (or reply on an existing thread_id) and route replies back to this repository's chat.",
+                   ("repo", "subject", "body", "issue_id", "thread_id", "expect_reply")),
 }
 
 
@@ -234,8 +214,7 @@ def _build_tools():
     custom_schemas = {
         "create_issue": CREATE_ISSUE_SCHEMA,
         "set_plan": SET_PLAN_SCHEMA,
-        "gardener_decide": GARDENER_DECIDE_SCHEMA,
-        "gardener_reply": GARDENER_REPLY_SCHEMA,
+        "send_email": SEND_EMAIL_SCHEMA,
         "retry_task": {
             "type": "object",
             "properties": {

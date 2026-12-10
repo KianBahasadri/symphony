@@ -48,7 +48,6 @@ const configGardenerAutofix = byId("config-gardener-autofix");
 const configGardenerIdleMinutes = byId("config-gardener-idle-minutes");
 const configGardenerStaleDays = byId("config-gardener-stale-days");
 const configGardenerEmailLimit = byId("config-gardener-email-limit");
-const configGardenerAutofixLimit = byId("config-gardener-autofix-limit");
 const configGardenerRun = byId("config-gardener-run");
 const configGardenerReplies = byId("config-gardener-replies");
 const configGardenerRecent = byId("config-gardener-recent");
@@ -843,11 +842,11 @@ function renderGardenerConfig(gardener) {
   if (!configGardenerEnabled) return;
   const controls = [
     configGardenerEnabled, configGardenerAutofix, configGardenerIdleMinutes,
-    configGardenerStaleDays, configGardenerEmailLimit, configGardenerAutofixLimit,
+    configGardenerStaleDays, configGardenerEmailLimit,
     configGardenerRun, configGardenerReplies,
   ];
   if (!gardener) {
-    setFeedback(configGardenerStatus, "Loading gardener status…");
+    setFeedback(configGardenerStatus, "Loading status…");
     for (const el of controls) if (el) el.disabled = true;
     if (configGardenerRecent) configGardenerRecent.hidden = true;
     return;
@@ -857,10 +856,9 @@ function renderGardenerConfig(gardener) {
   configGardenerIdleMinutes.value = String(gardener.idleMinutes ?? 20);
   configGardenerStaleDays.value = String(gardener.staleDays ?? 3);
   configGardenerEmailLimit.value = String(gardener.dailyEmailLimit ?? 3);
-  configGardenerAutofixLimit.value = String(gardener.dailyAutofixLimit ?? 2);
   const parts = [
-    gardener.active ? `Triaging ${gardener.activeIssue || "Backlog"}…` : (gardener.enabled ? "Enabled." : "Disabled."),
-    gardener.awaitingReplyCount ? `${gardener.awaitingReplyCount} awaiting email reply.` : "",
+    gardener.active ? `Checking ${gardener.activeIssue || "Backlog"}…` : (gardener.enabled ? "Enabled." : "Disabled."),
+    gardener.awaitingReplyCount ? `${gardener.awaitingReplyCount} email thread(s) awaiting reply.` : "",
     gardener.lastError ? `Last error: ${gardener.lastError}` : "",
   ].filter(Boolean);
   setFeedback(configGardenerStatus, parts.join(" "), Boolean(gardener.lastError));
@@ -870,9 +868,9 @@ function renderGardenerConfig(gardener) {
   const recent = Array.isArray(gardener.recent) ? gardener.recent : [];
   if (configGardenerRecent) {
     if (recent.length) {
-      configGardenerRecent.textContent = recent
+      configGardenerRecent.textContent = "Recently nudged: " + recent
         .slice(0, 5)
-        .map((row) => `${row.issue} (${row.state}${row.kind ? ": " + row.kind : ""})`)
+        .map((row) => row.issue)
         .join(" · ");
       configGardenerRecent.hidden = false;
     } else {
@@ -5346,13 +5344,12 @@ function saveGardenerSettings() {
     idleMinutes: Number.parseInt(configGardenerIdleMinutes?.value || "20", 10),
     staleDays: Number.parseInt(configGardenerStaleDays?.value || "3", 10),
     dailyEmailLimit: Number.parseInt(configGardenerEmailLimit?.value || "3", 10),
-    dailyAutofixLimit: Number.parseInt(configGardenerAutofixLimit?.value || "2", 10),
   };
-  mutateConfig(payload, configGardenerFeedback, "Gardener settings saved.");
+  mutateConfig(payload, configGardenerFeedback, "Idle Backlog settings saved.");
 }
 for (const el of [
   configGardenerEnabled, configGardenerAutofix, configGardenerIdleMinutes,
-  configGardenerStaleDays, configGardenerEmailLimit, configGardenerAutofixLimit,
+  configGardenerStaleDays, configGardenerEmailLimit,
 ]) {
   el?.addEventListener("change", saveGardenerSettings);
 }

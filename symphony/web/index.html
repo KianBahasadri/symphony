@@ -320,20 +320,20 @@
         <p id="config-worker-models-feedback" class="config-feedback muted" role="status"></p>
       </section>
       <section class="config-section config-provider" aria-labelledby="config-gardener-heading">
-        <h2 id="config-gardener-heading">Idle Backlog Gardener</h2>
-        <p class="muted config-note">When a project is idle, the coordinator inspects Backlog issues visibly in the chat pane: auto-dispatches clear small Bugs (≤ 2 pts) to Tier 1, emails one question when mostly clear, or emails a proposed plan after the stale delay.</p>
+        <h2 id="config-gardener-heading">Idle Backlog Triage</h2>
+        <p class="muted config-note">When a project is idle, Symphony sends an unblocked Backlog issue to its coordinator chat. The coordinator decides whether to fix an obvious small bug, email one question, or email a plan after the stale delay.</p>
         <p id="config-gardener-status" class="muted" role="status"></p>
         <div class="config-appearance-grid">
           <label class="config-toggle-row" for="config-gardener-enabled">
             <input id="config-gardener-enabled" type="checkbox" disabled>
-            <span>Enable idle Backlog triaging in coordinator chat</span>
+            <span>Enable idle Backlog nudges to coordinator chat</span>
           </label>
           <label class="config-toggle-row" for="config-gardener-autofix">
             <input id="config-gardener-autofix" type="checkbox" disabled>
-            <span>Auto-dispatch obvious small Bugs (≤ 2 pts) directly to Todo</span>
+            <span>Allow auto-dispatching obvious small Bugs (≤ 2 pts) to Tier 1</span>
           </label>
           <label class="config-controls" for="config-gardener-idle-minutes">
-            <span>Idle wait before triaging (minutes)</span>
+            <span>Idle wait before nudging (minutes)</span>
             <input id="config-gardener-idle-minutes" type="number" min="5" max="240" value="20" disabled>
           </label>
           <label class="config-controls" for="config-gardener-stale-days">
@@ -344,21 +344,17 @@
             <span>Max emails per day</span>
             <input id="config-gardener-email-limit" type="number" min="1" max="20" value="3" disabled>
           </label>
-          <label class="config-controls" for="config-gardener-autofix-limit">
-            <span>Max auto-fixed bugs per day</span>
-            <input id="config-gardener-autofix-limit" type="number" min="0" max="10" value="2" disabled>
-          </label>
         </div>
         <div class="config-controls">
-          <button id="config-gardener-run" type="button" disabled>Run triage now</button>
+          <button id="config-gardener-run" type="button" disabled>Run check now</button>
           <button id="config-gardener-replies" type="button" disabled>Check email replies</button>
         </div>
         <div id="config-gardener-recent" class="config-details muted" hidden></div>
         <p id="config-gardener-feedback" class="config-feedback muted" role="status"></p>
       </section>
       <section class="config-section config-provider" aria-labelledby="config-gmail-heading">
-        <h2 id="config-gmail-heading">Gmail (Backlog Gardener)</h2>
-        <p class="muted config-note">Stored privately on the pod PVC. Used over HTTPS to email single-question prompts and stale Backlog plans, and to poll your authenticated Gmail replies.</p>
+        <h2 id="config-gmail-heading">Gmail</h2>
+        <p class="muted config-note">Stored privately on the pod PVC. Lets the coordinator send emails via <code>send_email</code> over HTTPS and routes your authenticated Gmail replies back into the repo's chat.</p>
         <p id="config-gmail-status" role="status"></p>
         <form id="config-gmail-form" class="config-editor">
           <label for="config-gmail-client-id">Google OAuth Client ID</label>

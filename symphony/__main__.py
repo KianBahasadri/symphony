@@ -787,10 +787,8 @@ class Symphony:
             return await self.coordinator.request_kubectl(args, turn_id)
         if name == "create_issue":
             return await self.create_issue(args)
-        if name == "gardener_decide":
-            return await self.gardener.handle_decide_tool(args)
-        if name == "gardener_reply":
-            return await self.gardener.handle_reply_tool(args)
+        if name == "send_email":
+            return await self.gardener.send_email_tool(args)
         keys = set(TOOL_SPECS[name][1])
         required = keys - {"batch_issues", "dispatch_target", "preview", "tier", "direction"}
         if (not isinstance(args, dict) or not required <= set(args) <= keys
@@ -1306,8 +1304,7 @@ class Symphony:
                 "Symphony Gmail integration is connected and ready for idle Backlog triage.",
             )
         elif action == "set_gardener_settings":
-            allowed = {"action", "enabled", "autoFixBugs", "staleDays", "idleMinutes",
-                       "dailyEmailLimit", "dailyAutofixLimit"}
+            allowed = {"action", "enabled", "autoFixBugs", "staleDays", "idleMinutes", "dailyEmailLimit"}
             if not set(body) <= allowed or len(body) < 2:
                 raise ValueError("Unsupported config fields.")
             self.gardener.save_settings(body)

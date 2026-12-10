@@ -195,7 +195,7 @@ unset. The bridge forwards Antigravity tool calls to loopback
 token (`SYMPHONY_INTERNAL_TOKEN`). Exposed `symphony` MCP tools are
 `list_repos`, `set_plan`, `worker_status`, `retry_task`,
 `request_preview_changes`, `create_issue`, `set_issue_state`, `list_repo_buttons`,
-`set_repo_button`, `delete_repo_button`, `render_diagram`, and `kubectl`.
+`set_repo_button`, `delete_repo_button`, `render_diagram`, `kubectl`, and `send_email`.
 The coordinator uses `linear` for reading and searching issues, projects,
 milestones, labels, comments, and relations, and for
 editing issue fields; it falls back to `https://api.linear.app/graphql` with
@@ -340,28 +340,27 @@ coordinator turn:
   (default `gemini-4-neon-high`, synced with `/model`), while each worker tier accepts
   any available Antigravity (`agy`) model or configured OpenCode Go model, defaulting to
   `gemini-4-hydrogen-medium` for Tier 1 and `gemini-4-neon-medium` for Tier 2.
-- **Idle Backlog Gardener & Gmail:** Optional idle Backlog triaging
-  (`symphony/gardener.py`, controlled in **Config → Idle Backlog Gardener** and
-  **Config → Gmail**). When an enrolled, non-paused repository has no active worker,
-  coordinator turn, or pending email thread for the configured idle window (default
-  20 minutes) and coordinator quota is above 30%, Symphony notifies the repository's
-  coordinator visibly inside its chat pane (lighting up the chip indicator and
-  streaming live thinking/tool activity) to triage the highest-priority unblocked
-  `Backlog` issue (skipping `Unsure`) via `symphony.gardener_decide`:
-  - Clear, small `Bug`-labeled issues (estimate `<= 2`, non-sensitive) auto-save
-    `## Proposed Plan` and move to `Todo` for Tier 1 (capped by `dailyAutofixLimit`).
-  - Mostly clear issues with one blocking ambiguity email verified context, the single
-    question, and a recommended default via the Gmail REST API (`gmail.googleapis.com`
-    over HTTPS `443`, credentials stored privately at
-    `home/.gemini/antigravity-cli/symphony-gmail.json` with mode `0600`).
-  - Underspecified issues untouched for `staleDays` (default 3 days) email a drafted
-    `## Proposed Plan`.
-  - Authenticated Gmail replies (verified via Google's `SENT` label on the tracked
-    `threadId`, ignoring Symphony's own `X-Symphony-Gardener: outbound` messages) post
-    visibly into the repository's chat pane so the coordinator interprets them via
-    `symphony.gardener_reply` to approve (`## Proposed Plan` + `Todo`), revise
-    in-thread, or decline/cancel. Active triage pauses `GET /idle` so `symphony-updater`
-    waits cleanly.
+- **Idle Backlog Triage & Gmail:** Optional idle nudge timer + generic
+  `symphony.send_email` MCP tool (`symphony/gardener.py`, controlled in **Config → Idle
+  Backlog Triage** and **Config → Gmail**). When an enrolled, non-paused repository has
+  no active worker, coordinator turn, or open email thread for the configured idle window
+  (default 20 minutes) and coordinator quota is above 30%, Symphony nudges the
+  repository's coordinator visibly inside its existing chat pane with the highest-priority
+  unblocked `Backlog` issue (skipping `Unsure`, deduplicated per `(issue, updatedAt)` in
+  SQLite `triage_nudges`, with automatic re-nudge once an under-`staleDays` issue ages
+  past `staleDays`). The coordinator handles it with its normal tools (`set_plan`,
+  `set_issue_state`, `send_email`, and Linear MCP):
+  - Clear, small `Bug`-labeled issues (estimate `<= 2`, non-sensitive) can be planned and
+    moved directly to `Todo` for Tier 1.
+  - Issues with one blocking question or stale vague issues (`>= staleDays`, default 3
+    days) can be emailed via `symphony.send_email` (Gmail REST API over HTTPS `443`,
+    credentials stored at `home/.gemini/antigravity-cli/symphony-gmail.json` mode `0600`,
+    daily cap enforced in Python).
+  - Authenticated Gmail replies (verified via Google's `SENT` label on tracked
+    `email_threads`, ignoring Symphony's `X-Symphony-Gardener: outbound` messages) are
+    forwarded visibly into that repository's coordinator chat so the coordinator acts on
+    them directly. Active nudges/reply turns pause `GET /idle` so `symphony-updater` waits
+    cleanly.
 - **Appearance:** Persists **Chat timestamps** (showing message timestamps in
   the chat pane) and **Theme** (`system`, `light`, or `dark`) in SQLite
   `settings` via `POST /api/config` (`action: "set_appearance"`).

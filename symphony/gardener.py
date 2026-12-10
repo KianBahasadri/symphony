@@ -1,4 +1,4 @@
-"""Idle Backlog Gardener: visible coordinator triage in chat + Gmail reply loop."""
+"""Idle Backlog nudge timer + Gmail send_email & reply forwarder for the coordinator."""
 
 import asyncio
 import base64
@@ -18,7 +18,7 @@ from uuid import uuid4
 
 from .execution import redact, register_secrets, write_private_text
 from .runner import open_blockers
-from .services import CLOSED_STATES, ISSUE_ID, has_preview_label, with_plan
+from .services import CLOSED_STATES, ISSUE_ID
 
 
 GMAIL_TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -37,12 +37,10 @@ GARDENER_AUTOFIX_KEY = "gardener_auto_fix_bugs"
 GARDENER_STALE_DAYS_KEY = "gardener_stale_days"
 GARDENER_IDLE_MINUTES_KEY = "gardener_idle_minutes"
 GARDENER_EMAIL_LIMIT_KEY = "gardener_daily_email_limit"
-GARDENER_AUTOFIX_LIMIT_KEY = "gardener_daily_autofix_limit"
 
 DEFAULT_STALE_DAYS = 3
 DEFAULT_IDLE_MINUTES = 20
 DEFAULT_DAILY_EMAIL_LIMIT = 3
-DEFAULT_DAILY_AUTOFIX_LIMIT = 2
 
 SENSITIVE_RE = re.compile(
     r"\b(billing|payment|invoice|credit\s*card|stripe|oauth\s*secret|api\s*key|credential|"
@@ -389,23 +387,22 @@ class GmailClient:
         return await asyncio.to_thread(self._find_reply_sync, thread_id, after_message_id=after_message_id)
 
 
-def build_triage_prompt(issue, repo, *, age_days, stale_days, allow_autofix, gmail_ready):
+def build_idle_nudge_prompt(issue, repo, *, age_days, stale_days, allow_autofix, gmail_ready):
     labels = [
         str(item.get("name") or "")
         for item in ((issue.get("labels") or {}).get("nodes") if isinstance(issue.get("labels"), dict)
                      else (issue.get("labels") or []))
         if isinstance(item, dict) and item.get("name")
     ]
-    is_bug = _is_bug_issue(issue)
     est = issue.get("estimate")
     can_autofix = (
-        allow_autofix and is_bug and (est is None or est <= GARDENER_MAX_AUTOFIX_ESTIMATE)
+        allow_autofix and _is_bug_issue(issue)
+        and (est is None or est <= GARDENER_MAX_AUTOFIX_ESTIMATE)
         and not _is_sensitive_issue(issue)
     )
-    can_propose_plan = gmail_ready and age_days >= stale_days
-    return f"""[Idle Backlog Triage] This repository (`{repo}`) is idle. Inspect the codebase (read-only—do NOT edit files directly) to evaluate Backlog issue `{issue.get('identifier')}` and decide what to do.
+    can_plan_email = gmail_ready and age_days >= stale_days
+    return f"""[Idle Backlog Check] Repository `{repo}` is idle. Inspect the relevant codebase files (read-only—do NOT edit files directly) and handle Backlog issue `{issue.get('identifier')}` using your normal Symphony tools:
 
-Issue:
 - Identifier: {issue.get('identifier')}
 - Title: {redact(issue.get('title') or '')}
 - Priority: {issue.get('priorityLabel') or issue.get('priority')}
@@ -416,44 +413,15 @@ Issue:
 - Description:
 {redact((issue.get('description') or '').strip() or '(empty)')}
 
-Think through the relevant files clearly, then call `symphony.gardener_decide` once for `{issue.get('identifier')}` with ONE of these decisions:
-1. `auto_fix` — {'ALLOWED' if can_autofix else 'NOT ALLOWED for this issue'}.
-   Only for an obvious, well-scoped bug with zero ambiguity and no billing/credentials/security/data-loss risk. Provide a crisp `plan` (saved as ## Proposed Plan and queued to Todo for Tier 1).
-2. `ask_question` — {'ALLOWED' if gmail_ready else 'NOT ALLOWED (Gmail not configured)'}.
-   For a well-declared issue blocked on ONE single decision. Provide verified `context`, one crisp `question`, a `recommended_answer`, and a draft `plan` assuming that default. Symphony will email Kian.
-3. `propose_plan` — {'ALLOWED' if can_propose_plan else f'NOT ALLOWED yet (age {age_days:.1f}d < {stale_days}d or Gmail not configured)'}.
-   For an underspecified issue that has sat in Backlog for at least {stale_days} days. Provide `context` and a concrete `plan` so Symphony can email it to Kian for a simple go-ahead reply.
-4. `skip` — ALWAYS ALLOWED.
-   If blocked on hardware/external human steps/secrets, or vague and younger than {stale_days} days.
-
-After calling `symphony.gardener_decide`, give a short, plain-English summary in chat of what you found and the action taken (do not dump raw JSON)."""
-
-
-def build_reply_prompt(issue, record, reply_body):
-    return f"""[Gmail Reply Received] Kian replied by email to the Backlog triage thread for `{issue.get('identifier')}` ({redact(issue.get('title') or '')}).
-
-Original issue description:
-{redact((issue.get('description') or '').strip() or '(empty)')}
-
-What Symphony emailed Kian ({record.get('kind')}):
-- Summary: {redact(record.get('summary') or '')}
-- Question (if any): {redact(record.get('question') or '')}
-- Draft plan:
-{redact(record.get('draft_plan') or '(none)')}
-
-Kian's email reply:
-{redact(reply_body)}
-
-Inspect the repository if needed (read-only), then call `symphony.gardener_reply` for `{issue.get('identifier')}` with:
-- `action: "approve"` if Kian answered the question or approved moving forward — include the finalized `plan` incorporating his answer/tweaks so Symphony saves ## Proposed Plan and moves the issue to Todo for Tier 1.
-- `action: "revise"` if Kian asked for changes or a follow-up — include the updated `plan` and a concise `reply_message` to email back on the thread.
-- `action: "decline"` if Kian asked to skip/drop/cancel — set `cancel_issue: true` ONLY if he explicitly asked to cancel the Linear issue.
-
-After calling `symphony.gardener_reply`, summarize briefly in chat what you did."""
+How to handle it:
+1. Obvious, well-scoped bug ({'eligible for auto-dispatch' if can_autofix else 'NOT eligible for auto-dispatch on this issue'}): save a crisp `## Proposed Plan` with `symphony.set_plan` and move it to `Todo` with `symphony.set_issue_state` so Tier 1 fixes it. Never auto-dispatch billing, credentials, security, or ambiguous work.
+2. Well-declared except for ONE single question ({'Gmail ready' if gmail_ready else 'Gmail not configured'}): call `symphony.send_email` with `repo="{repo}"`, `issue_id="{issue.get('identifier')}"`, concise verified context, the single question, and your recommended default so Kian can reply directly.
+3. Underspecified / vague ({'eligible to email a plan' if can_plan_email else f'too young ({age_days:.1f}d < {stale_days}d) or Gmail not configured'}): inspect the repo, draft a concrete plan, and call `symphony.send_email` with `repo="{repo}"`, `issue_id="{issue.get('identifier')}"` asking Kian if it looks good to go ahead.
+4. Otherwise (blocked on humans/hardware/secrets, or vague and younger than {stale_days} days): leave it in Backlog and briefly note why in chat."""
 
 
 class BacklogGardener:
-    """Monitors idle Symphony projects, runs visible coordinator triage in chat, and handles Gmail replies."""
+    """Thin idle-Backlog nudge timer + Gmail send_email/reply bridge into each repo's coordinator chat."""
 
     def __init__(self, app):
         self.app = app
@@ -467,8 +435,6 @@ class BacklogGardener:
         self.last_run = 0.0
         self.last_error = ""
         self._lock = asyncio.Lock()
-        self._pending_triage = {}
-        self._pending_reply = {}
 
     def settings(self):
         return {
@@ -478,9 +444,6 @@ class BacklogGardener:
             "idleMinutes": _bounded_int(self.runner.setting(GARDENER_IDLE_MINUTES_KEY), DEFAULT_IDLE_MINUTES, 5, 240),
             "dailyEmailLimit": _bounded_int(
                 self.runner.setting(GARDENER_EMAIL_LIMIT_KEY), DEFAULT_DAILY_EMAIL_LIMIT, 1, 20,
-            ),
-            "dailyAutofixLimit": _bounded_int(
-                self.runner.setting(GARDENER_AUTOFIX_LIMIT_KEY), DEFAULT_DAILY_AUTOFIX_LIMIT, 0, 10,
             ),
         }
 
@@ -498,7 +461,6 @@ class BacklogGardener:
             ("staleDays", GARDENER_STALE_DAYS_KEY, 1, 30),
             ("idleMinutes", GARDENER_IDLE_MINUTES_KEY, 5, 240),
             ("dailyEmailLimit", GARDENER_EMAIL_LIMIT_KEY, 1, 20),
-            ("dailyAutofixLimit", GARDENER_AUTOFIX_LIMIT_KEY, 0, 10),
         ):
             if field in body:
                 val = body[field]
@@ -506,17 +468,19 @@ class BacklogGardener:
                     raise ValueError(f"{field} must be an integer between {minimum} and {maximum}.")
                 updates[key] = str(val)
         if not updates:
-            raise ValueError("Provide at least one gardener setting to update.")
+            raise ValueError("Provide at least one setting to update.")
         self.runner.save_settings(updates)
         return self.state()
 
     def state(self):
         cfg = self.settings()
-        recent = self.runner.rows(
-            """SELECT issue, repo, state, kind, summary, question, updated
-               FROM backlog_triage ORDER BY updated DESC LIMIT 12"""
+        threads = self.runner.rows(
+            "SELECT thread_id, repo, issue, subject, active, updated FROM email_threads ORDER BY updated DESC LIMIT 10"
         )
-        awaiting = sum(1 for row in recent if row["state"] == "awaiting_reply")
+        nudges = self.runner.rows(
+            "SELECT issue, repo, nudged_at FROM triage_nudges ORDER BY nudged_at DESC LIMIT 10"
+        )
+        awaiting = sum(1 for row in threads if row["active"])
         return {
             **cfg,
             "active": self.active,
@@ -524,27 +488,21 @@ class BacklogGardener:
             "lastRun": int(self.last_run) if self.last_run else None,
             "lastError": self.last_error,
             "awaitingReplyCount": awaiting,
-            "recent": recent,
+            "recent": [
+                {"issue": row["issue"], "repo": row["repo"], "updated": row["nudged_at"]}
+                for row in nudges
+            ],
         }
 
-    def _today_counts(self):
+    def _emails_sent_today(self):
         since = time.time() - 86400
-        emails = self.runner.rows(
-            "SELECT COUNT(*) AS n FROM backlog_triage WHERE emailed_at >= ?", (since,),
-        )[0]["n"]
-        autofixes = self.runner.rows(
-            "SELECT COUNT(*) AS n FROM backlog_triage WHERE state='dispatched' AND kind='auto_fix' AND updated >= ?",
-            (since,),
-        )[0]["n"]
-        return int(emails), int(autofixes)
+        return int(self.runner.rows(
+            "SELECT COUNT(*) AS n FROM email_threads WHERE sent_at >= ?", (since,),
+        )[0]["n"])
 
     def _repo_last_activity(self, repo):
-        task_ts = self.runner.rows(
-            "SELECT MAX(updated) AS ts FROM tasks WHERE repo=?", (repo,),
-        )[0]["ts"] or 0.0
-        turn_ts = self.runner.rows(
-            "SELECT MAX(ended) AS ts FROM coordinator_turns WHERE repo=?", (repo,),
-        )[0]["ts"] or 0.0
+        task_ts = self.runner.rows("SELECT MAX(updated) AS ts FROM tasks WHERE repo=?", (repo,))[0]["ts"] or 0.0
+        turn_ts = self.runner.rows("SELECT MAX(ended) AS ts FROM coordinator_turns WHERE repo=?", (repo,))[0]["ts"] or 0.0
         return max(float(task_ts), float(turn_ts))
 
     def _repo_is_idle(self, repo, *, idle_seconds, ignore_idle_window=False):
@@ -556,9 +514,7 @@ class BacklogGardener:
             return False
         if repo in self.app.busy_repos or self.app.repo_queues.get(repo):
             return False
-        if self.runner.rows(
-            "SELECT 1 FROM backlog_triage WHERE repo=? AND state='awaiting_reply' LIMIT 1", (repo,),
-        ):
+        if self.runner.rows("SELECT 1 FROM email_threads WHERE repo=? AND active=1 LIMIT 1", (repo,)):
             return False
         if not ignore_idle_window and idle_seconds > 0:
             last_activity = self._repo_last_activity(repo)
@@ -566,35 +522,16 @@ class BacklogGardener:
                 return False
         return True
 
-    def _save_triage(
-        self, issue_id, project_id, repo, issue_updated, state, *,
-        kind="", summary="", question="", draft_plan="", preview=False,
-        thread_id="", last_message_id="", rfc_message_id="", subject="",
-        eligible_after=0.0, emailed_at=0.0,
-    ):
+    def _record_nudge(self, issue_id, repo, issue_updated, *, eligible_after=0.0):
         now = time.time()
         with self.runner.db:
             self.runner.db.execute(
-                """INSERT INTO backlog_triage (
-                       issue, project, repo, issue_updated, state, kind, summary, question,
-                       draft_plan, preview, thread_id, last_message_id, rfc_message_id,
-                       subject, eligible_after, emailed_at, updated
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """INSERT INTO triage_nudges (issue, repo, issue_updated, eligible_after, nudged_at)
+                   VALUES (?, ?, ?, ?, ?)
                    ON CONFLICT(issue) DO UPDATE SET
-                       project=excluded.project, repo=excluded.repo,
-                       issue_updated=excluded.issue_updated, state=excluded.state,
-                       kind=excluded.kind, summary=excluded.summary, question=excluded.question,
-                       draft_plan=excluded.draft_plan, preview=excluded.preview,
-                       thread_id=excluded.thread_id, last_message_id=excluded.last_message_id,
-                       rfc_message_id=excluded.rfc_message_id, subject=excluded.subject,
-                       eligible_after=excluded.eligible_after, emailed_at=excluded.emailed_at,
-                       updated=excluded.updated""",
-                (
-                    issue_id, project_id, repo, str(issue_updated or ""), state, kind,
-                    summary[:1000], question[:1000], draft_plan[:16000], int(bool(preview)),
-                    thread_id, last_message_id, rfc_message_id, subject[:300],
-                    float(eligible_after), float(emailed_at), now,
-                ),
+                       repo=excluded.repo, issue_updated=excluded.issue_updated,
+                       eligible_after=excluded.eligible_after, nudged_at=excluded.nudged_at""",
+                (issue_id, repo, str(issue_updated or ""), float(eligible_after), now),
             )
 
     def _find_candidate(self, *, ignore_idle_window=False):
@@ -607,8 +544,7 @@ class BacklogGardener:
             if not isinstance(project, dict) or project.get("paused"):
                 continue
             repo = str(project.get("repo") or "").strip()
-            project_id = str(project.get("id") or "").strip()
-            if not repo or not project_id or repo in seen_repos:
+            if not repo or repo in seen_repos:
                 continue
             seen_repos.add(repo)
             if not self._repo_is_idle(repo, idle_seconds=idle_seconds, ignore_idle_window=ignore_idle_window):
@@ -623,226 +559,72 @@ class BacklogGardener:
                 identifier = str(issue.get("identifier") or "").strip()
                 if not identifier:
                     continue
-                prior_rows = self.runner.rows("SELECT * FROM backlog_triage WHERE issue=?", (identifier,))
+                prior_rows = self.runner.rows("SELECT * FROM triage_nudges WHERE issue=?", (identifier,))
                 if prior_rows:
                     prior = prior_rows[0]
                     same_version = prior["issue_updated"] == str(issue.get("updatedAt") or "")
-                    if prior["state"] in {"awaiting_reply", "dispatched", "declined"} and same_version:
+                    if same_version and (not prior["eligible_after"] or now < prior["eligible_after"]):
                         continue
-                    if prior["state"] == "skipped" and same_version:
-                        if not prior["eligible_after"] or now < prior["eligible_after"]:
-                            continue
                 priority = issue.get("priority") or 0
-                sort_prio = priority if priority > 0 else 99
-                backlog.append((sort_prio, identifier, issue))
+                backlog.append((priority if priority > 0 else 99, identifier, issue))
             if backlog:
                 backlog.sort(key=lambda item: (item[0], item[1]))
-                return project_id, repo, backlog[0][2]
+                return repo, backlog[0][2]
         return None
 
-    async def _dispatch_to_todo(self, live_issue, plan, *, preview=False):
-        identifier = live_issue["identifier"]
-        new_description = with_plan(live_issue.get("description") or "", plan)
-        await self.linear.update(live_issue["id"], description=new_description)
-        effective_preview = bool(preview) or has_preview_label(live_issue)
-        await self.linear.set_state(identifier, "Todo", "unstarted", preview=effective_preview if preview else None)
-        self.runner.request_issue_refresh()
-        self.runner.wake.set()
-
-    async def handle_decide_tool(self, args):
+    async def send_email_tool(self, args):
+        """Generic coordinator MCP tool: send or reply to a Gmail thread and track replies for this repo."""
         if not isinstance(args, dict):
-            raise ValueError("Expected an object of gardener_decide arguments.")
+            raise ValueError("Expected an object of send_email arguments.")
+        repo = str(args.get("repo") or "").strip().lower()
+        subject = str(args.get("subject") or "").strip()
+        body = str(args.get("body") or "").strip()
         issue_id = str(args.get("issue_id") or "").strip().upper()
-        if not ISSUE_ID.fullmatch(issue_id):
-            raise ValueError("Use an uppercase Linear issue identifier.")
-        ctx = self._pending_triage.get(issue_id)
-        if ctx is None:
-            raise ValueError(f"No active idle triage session for {issue_id}.")
-        decision = str(args.get("decision") or "").strip().lower()
-        if decision not in {"auto_fix", "ask_question", "propose_plan", "skip"}:
-            raise ValueError("decision must be auto_fix, ask_question, propose_plan, or skip.")
-        summary = str(args.get("summary") or "").strip()
-        if not summary:
-            raise ValueError("Provide a short summary.")
-        reason = str(args.get("reason") or summary).strip()
-        context = str(args.get("context") or summary).strip()
-        question = str(args.get("question") or "").strip()
-        recommended = str(args.get("recommended_answer") or "").strip()
-        plan = str(args.get("plan") or "").strip()
-        preview = bool(args.get("preview"))
+        thread_id = str(args.get("thread_id") or "").strip()
+        expect_reply = bool(args.get("expect_reply", True))
+        if not subject or not body:
+            raise ValueError("send_email requires non-empty subject and body.")
+        if issue_id and not ISSUE_ID.fullmatch(issue_id):
+            raise ValueError("Use an uppercase Linear issue identifier for issue_id.")
+        if not self.gmail.configured():
+            raise ValueError("Gmail is not configured in Config → Gmail.")
 
-        live = ctx["live"]
-        project_id = ctx["project_id"]
-        repo = ctx["repo"]
-        age_days = ctx["age_days"]
-        ref_ts = ctx["ref_ts"]
-        cfg = ctx["cfg"]
-        issue_updated = str(live.get("updatedAt") or "")
-        est = live.get("estimate")
-        bug_eligible = (
-            ctx["allow_autofix"] and _is_bug_issue(live)
-            and (est is None or est <= GARDENER_MAX_AUTOFIX_ESTIMATE)
-            and not _is_sensitive_issue(live)
-        )
+        in_reply_to = ""
+        existing = None
+        if thread_id:
+            rows = self.runner.rows("SELECT * FROM email_threads WHERE thread_id=?", (thread_id,))
+            if rows:
+                existing = rows[0]
+                repo = repo or existing["repo"]
+                issue_id = issue_id or existing["issue"]
+                in_reply_to = existing["rfc_message_id"]
+                if not subject.lower().startswith("re:"):
+                    subject = f"Re: {subject}"
 
-        # Enforce hard server-side guardrails regardless of coordinator choice.
-        if decision == "auto_fix":
-            if not bug_eligible:
-                raise ValueError(
-                    f"auto_fix is not allowed for {issue_id} (requires Bug label, estimate <= {GARDENER_MAX_AUTOFIX_ESTIMATE}, "
-                    "non-sensitive scope, autoFixBugs enabled, and daily cap remaining). Use ask_question, propose_plan, or skip."
-                )
-            if not plan:
-                raise ValueError("auto_fix requires a concrete plan for ## Proposed Plan.")
-            await self._dispatch_to_todo(live, plan, preview=preview)
-            self._save_triage(
-                issue_id, project_id, repo, issue_updated, "dispatched",
-                kind="auto_fix", summary=summary, draft_plan=plan, preview=preview,
+        # Enforce daily email limit on new threads (replies to an open conversation are always allowed).
+        if not thread_id:
+            limit = self.settings()["dailyEmailLimit"]
+            if self._emails_sent_today() >= limit:
+                raise ValueError(f"Daily email limit ({limit}) reached; try again later.")
+
+        sent = await self.gmail.send(subject, body, thread_id=thread_id, in_reply_to=in_reply_to)
+        now = time.time()
+        with self.runner.db:
+            self.runner.db.execute(
+                """INSERT INTO email_threads (
+                       thread_id, repo, issue, subject, last_message_id, rfc_message_id, active, sent_at, updated
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(thread_id) DO UPDATE SET
+                       repo=excluded.repo, issue=excluded.issue, subject=excluded.subject,
+                       last_message_id=excluded.last_message_id, rfc_message_id=excluded.rfc_message_id,
+                       active=excluded.active, updated=excluded.updated""",
+                (
+                    sent["threadId"], repo, issue_id, subject[:300],
+                    sent["id"], sent["rfcMessageId"], int(expect_reply), now, now,
+                ),
             )
-            ctx["handled"] = True
-            ctx["result"] = {"status": "dispatched", "issue": issue_id, "kind": "auto_fix"}
-            return f"Saved Proposed Plan and moved {issue_id} to Todo for Tier 1."
-
-        if decision == "ask_question":
-            if not ctx["allow_email"]:
-                raise ValueError("Gmail is not configured or the daily email limit was reached. Call skip instead.")
-            if not question:
-                raise ValueError("ask_question requires a concrete single question.")
-            subject = f"[Symphony · {issue_id}] Quick question: {live.get('title') or issue_id}"
-            lines = [
-                f"Symphony's coordinator inspected {issue_id} ({live.get('title')}) in {repo} while the project was idle.",
-                "",
-            ]
-            if live.get("url"):
-                lines += [f"Linear: {live['url']}", ""]
-            if context:
-                lines += ["Context:", context, ""]
-            lines += ["Question:", question, ""]
-            if recommended:
-                lines += [f"Recommended default: {recommended}", ""]
-            lines.append("Reply to this email with your answer (or just 'yes' / 'looks good') and Symphony will queue it in Todo.")
-            sent = await self.gmail.send(subject, "\n".join(lines))
-            self._save_triage(
-                issue_id, project_id, repo, issue_updated, "awaiting_reply",
-                kind="question", summary=context, question=question, draft_plan=plan, preview=preview,
-                thread_id=sent["threadId"], last_message_id=sent["id"],
-                rfc_message_id=sent["rfcMessageId"], subject=subject, emailed_at=time.time(),
-            )
-            ctx["handled"] = True
-            ctx["result"] = {"status": "emailed", "issue": issue_id, "kind": "question", "threadId": sent["threadId"]}
-            return f"Emailed question about {issue_id} (thread {sent['threadId']})."
-
-        if decision == "propose_plan":
-            if not ctx["allow_email"]:
-                raise ValueError("Gmail is not configured or the daily email limit was reached. Call skip instead.")
-            if age_days < cfg["staleDays"]:
-                raise ValueError(
-                    f"propose_plan waits until {issue_id} has been in Backlog for {cfg['staleDays']} days "
-                    f"(currently {age_days:.1f} days). Call skip so Symphony rechecks automatically once stale."
-                )
-            if not plan:
-                raise ValueError("propose_plan requires a concrete Markdown plan.")
-            subject = f"[Symphony · {issue_id}] Proposed plan: {live.get('title') or issue_id}"
-            lines = [
-                f"{issue_id} ({live.get('title')}) in {repo} has been in Backlog for {int(age_days)} days. Symphony's coordinator drafted a plan:",
-                "",
-            ]
-            if live.get("url"):
-                lines += [f"Linear: {live['url']}", ""]
-            if context:
-                lines += [context, ""]
-            lines += ["Proposed plan:", plan, "",
-                      "Reply 'yeah, go ahead' to save this plan and move it to Todo, or reply with changes."]
-            sent = await self.gmail.send(subject, "\n".join(lines))
-            self._save_triage(
-                issue_id, project_id, repo, issue_updated, "awaiting_reply",
-                kind="plan", summary=context, draft_plan=plan, preview=preview,
-                thread_id=sent["threadId"], last_message_id=sent["id"],
-                rfc_message_id=sent["rfcMessageId"], subject=subject, emailed_at=time.time(),
-            )
-            ctx["handled"] = True
-            ctx["result"] = {"status": "emailed", "issue": issue_id, "kind": "plan", "threadId": sent["threadId"]}
-            return f"Emailed proposed plan for {issue_id} (thread {sent['threadId']})."
-
-        eligible_after = (ref_ts + cfg["staleDays"] * 86400.0) if age_days < cfg["staleDays"] else 0.0
-        self._save_triage(
-            issue_id, project_id, repo, issue_updated, "skipped",
-            kind="skip", summary=reason, eligible_after=eligible_after,
-        )
-        ctx["handled"] = True
-        ctx["result"] = {"status": "skipped", "issue": issue_id, "reason": reason}
-        return f"Recorded {issue_id} as skipped."
-
-    async def handle_reply_tool(self, args):
-        if not isinstance(args, dict):
-            raise ValueError("Expected an object of gardener_reply arguments.")
-        issue_id = str(args.get("issue_id") or "").strip().upper()
-        if not ISSUE_ID.fullmatch(issue_id):
-            raise ValueError("Use an uppercase Linear issue identifier.")
-        ctx = self._pending_reply.get(issue_id)
-        if ctx is None:
-            raise ValueError(f"No active email reply session for {issue_id}.")
-        action = str(args.get("action") or "").strip().lower()
-        if action not in {"approve", "revise", "decline"}:
-            raise ValueError("action must be approve, revise, or decline.")
-
-        row = ctx["row"]
-        live = ctx["live"]
-        reply = ctx["reply"]
-        repo = row["repo"]
-        plan = str(args.get("plan") or row["draft_plan"] or "").strip()
-        preview = bool(args.get("preview")) if "preview" in args else bool(row["preview"])
-        reply_message = str(args.get("reply_message") or "").strip()
-        subject = row["subject"] or f"Re: [Symphony · {issue_id}] {live.get('title') or issue_id}"
-        if not subject.lower().startswith("re:"):
-            subject = f"Re: {subject}"
-        in_reply_to = reply.get("rfcMessageId") or row["rfc_message_id"]
-
-        if action == "approve":
-            if not plan:
-                raise ValueError("approve requires a finalized plan for ## Proposed Plan.")
-            await self._dispatch_to_todo(live, plan, preview=preview)
-            confirm = reply_message or f"On it — saved the plan for {issue_id} and moved it to Todo for Tier 1."
-            sent = await self.gmail.send(subject, confirm, thread_id=row["thread_id"], in_reply_to=in_reply_to)
-            self._save_triage(
-                issue_id, row["project"], repo, live.get("updatedAt") or row["issue_updated"], "dispatched",
-                kind=row["kind"], summary=f"Approved via email reply: {reply['body'][:200]}",
-                draft_plan=plan, preview=preview, thread_id=row["thread_id"],
-                last_message_id=sent["id"], rfc_message_id=sent["rfcMessageId"],
-                subject=row["subject"], emailed_at=row["emailed_at"],
-            )
-            ctx["handled"] = True
-            return f"Saved Proposed Plan, moved {issue_id} to Todo for Tier 1, and confirmed via Gmail."
-
-        if action == "decline":
-            cancel = bool(args.get("cancel_issue"))
-            if cancel:
-                await self.linear.set_state(issue_id, "Canceled", "canceled")
-                self.runner.request_issue_refresh()
-            confirm = reply_message or (
-                f"Got it — canceled {issue_id}." if cancel else f"Got it — skipping {issue_id}."
-            )
-            sent = await self.gmail.send(subject, confirm, thread_id=row["thread_id"], in_reply_to=in_reply_to)
-            self._save_triage(
-                issue_id, row["project"], repo, live.get("updatedAt") or row["issue_updated"], "declined",
-                kind=row["kind"], summary=f"Declined via email reply: {reply['body'][:200]}",
-                thread_id=row["thread_id"], last_message_id=sent["id"],
-                rfc_message_id=sent["rfcMessageId"], subject=row["subject"], emailed_at=row["emailed_at"],
-            )
-            ctx["handled"] = True
-            return f"Marked {issue_id} declined ({'canceled in Linear' if cancel else 'left in Backlog'}) and replied via Gmail."
-
-        follow_up = reply_message or f"Updated plan for {issue_id}:\n\n{plan}\n\nReply 'go ahead' if this looks right."
-        sent = await self.gmail.send(subject, follow_up, thread_id=row["thread_id"], in_reply_to=in_reply_to)
-        self._save_triage(
-            issue_id, row["project"], repo, live.get("updatedAt") or row["issue_updated"], "awaiting_reply",
-            kind=row["kind"], summary=row["summary"], question=row["question"],
-            draft_plan=plan, preview=preview, thread_id=row["thread_id"],
-            last_message_id=sent["id"], rfc_message_id=sent["rfcMessageId"],
-            subject=row["subject"], emailed_at=time.time(),
-        )
-        ctx["handled"] = True
-        return f"Sent updated plan on the Gmail thread for {issue_id}."
+        suffix = " (watching for reply)" if expect_reply else ""
+        return f"Sent email '{subject}' to {sent['to']} (thread {sent['threadId']}){suffix}."
 
     async def run_triage_once(self, *, manual=False):
         cfg = self.settings()
@@ -864,11 +646,10 @@ class BacklogGardener:
             candidate = self._find_candidate(ignore_idle_window=manual)
             if candidate is None:
                 return {"status": "idle", "detail": "No eligible idle Backlog issues."}
-            project_id, repo, cached_issue = candidate
+            repo, cached_issue = candidate
             identifier = cached_issue["identifier"]
             self.active = True
             self.active_issue = identifier
-            ctx = None
             marked_busy = False
             try:
                 live = await self.linear.issue(identifier)
@@ -881,45 +662,30 @@ class BacklogGardener:
                 updated_ts = _parse_iso_timestamp(live.get("updatedAt") or cached_issue.get("updatedAt"))
                 ref_ts = created_ts or updated_ts or time.time()
                 age_days = max(0.0, (time.time() - ref_ts) / 86400.0)
-                gmail_ready = self.gmail.configured()
-                emails_today, autofixes_today = self._today_counts()
-                allow_autofix = cfg["autoFixBugs"] and autofixes_today < cfg["dailyAutofixLimit"]
-                allow_email = gmail_ready and emails_today < cfg["dailyEmailLimit"]
-                ctx = {
-                    "project_id": project_id, "repo": repo, "live": live,
-                    "age_days": age_days, "ref_ts": ref_ts, "cfg": cfg,
-                    "allow_autofix": allow_autofix, "allow_email": allow_email,
-                    "handled": False, "result": None,
-                }
-                self._pending_triage[identifier] = ctx
+                eligible_after = (ref_ts + cfg["staleDays"] * 86400.0) if age_days < cfg["staleDays"] else 0.0
+                self._record_nudge(identifier, repo, live.get("updatedAt") or "", eligible_after=eligible_after)
+
+                gmail_ready = self.gmail.configured() and self._emails_sent_today() < cfg["dailyEmailLimit"]
                 self.app.busy_repos.add(repo)
                 marked_busy = True
                 self.runner.chat(
                     "system",
-                    f"Idle Backlog check: notifying coordinator to triage {identifier} ({live.get('title')}).",
+                    f"Idle Backlog check: sent {identifier} ({live.get('title')}) to coordinator.",
                     repo=repo,
                 )
-                prompt = build_triage_prompt(
+                prompt = build_idle_nudge_prompt(
                     live, repo,
                     age_days=age_days, stale_days=cfg["staleDays"],
-                    allow_autofix=allow_autofix, gmail_ready=allow_email,
+                    allow_autofix=cfg["autoFixBugs"], gmail_ready=gmail_ready,
                 )
                 await self.app.respond(repo, prompt, (identifier,))
-                if ctx["handled"] and ctx["result"]:
-                    return ctx["result"]
-                eligible_after = (ref_ts + cfg["staleDays"] * 86400.0) if age_days < cfg["staleDays"] else 0.0
-                self._save_triage(
-                    identifier, project_id, repo, live.get("updatedAt") or "", "skipped",
-                    kind="skip", summary="Coordinator completed triage without dispatching.", eligible_after=eligible_after,
-                )
-                return {"status": "skipped", "issue": identifier, "reason": "No triage action taken."}
+                return {"status": "nudged", "issue": identifier, "repo": repo}
             except (OSError, RuntimeError, TimeoutError, ValueError) as error:
                 self.last_error = redact(str(error))[:400]
                 if marked_busy:
-                    self.runner.chat("system", f"Idle Backlog triage for {identifier} failed: {self.last_error}", repo=repo)
+                    self.runner.chat("system", f"Idle Backlog check for {identifier} failed: {self.last_error}", repo=repo)
                 return {"status": "error", "issue": identifier, "error": self.last_error}
             finally:
-                self._pending_triage.pop(identifier, None)
                 if marked_busy:
                     self.app.busy_repos.discard(repo)
                     if self.app.repo_queues.get(repo) and not self.app._manual_pause():
@@ -930,9 +696,7 @@ class BacklogGardener:
     async def poll_replies_once(self):
         if not self.gmail.configured():
             return {"status": "unconfigured", "processed": 0}
-        pending = self.runner.rows(
-            "SELECT * FROM backlog_triage WHERE state='awaiting_reply' AND thread_id != '' ORDER BY updated ASC"
-        )
+        pending = self.runner.rows("SELECT * FROM email_threads WHERE active=1 ORDER BY updated ASC")
         if not pending:
             return {"status": "idle", "processed": 0}
         if self._lock.locked():
@@ -941,24 +705,24 @@ class BacklogGardener:
         processed = 0
         async with self._lock:
             for row in pending:
-                identifier = row["issue"]
+                thread_id = row["thread_id"]
                 repo = row["repo"]
+                issue_id = row["issue"]
                 if repo in self.app.busy_repos or self.app.repo_queues.get(repo):
                     continue
                 marked_busy = False
                 try:
-                    live = await self.linear.issue(identifier)
-                    live_state = live.get("state") or {}
-                    if live_state.get("name") != "Backlog" or live_state.get("type") != "backlog":
-                        final_state = "declined" if live_state.get("type") in CLOSED_STATES else "dispatched"
-                        self._save_triage(
-                            identifier, row["project"], repo, live.get("updatedAt") or row["issue_updated"],
-                            final_state, kind=row["kind"], summary=f"Moved to {live_state.get('name') or final_state} in Linear.",
-                            thread_id=row["thread_id"], last_message_id=row["last_message_id"],
-                            rfc_message_id=row["rfc_message_id"], subject=row["subject"], emailed_at=row["emailed_at"],
-                        )
-                        continue
-                    reply = await self.gmail.find_reply(row["thread_id"], after_message_id=row["last_message_id"])
+                    if issue_id:
+                        live = await self.linear.issue(issue_id)
+                        live_state = live.get("state") or {}
+                        if live_state.get("type") in CLOSED_STATES or live_state.get("name") in {"Todo", "In Progress"}:
+                            with self.runner.db:
+                                self.runner.db.execute(
+                                    "UPDATE email_threads SET active=0, updated=? WHERE thread_id=?",
+                                    (time.time(), thread_id),
+                                )
+                            continue
+                    reply = await self.gmail.find_reply(thread_id, after_message_id=row["last_message_id"])
                     if not reply:
                         continue
                     coord_model = self.coordinator.current_model()
@@ -966,27 +730,35 @@ class BacklogGardener:
                     if not allowed:
                         self.last_error = quota_reason
                         break
-                    ctx = {"row": row, "live": live, "reply": reply, "handled": False}
-                    self._pending_reply[identifier] = ctx
+                    with self.runner.db:
+                        self.runner.db.execute(
+                            "UPDATE email_threads SET last_message_id=?, rfc_message_id=?, active=0, updated=? WHERE thread_id=?",
+                            (reply["messageId"], reply.get("rfcMessageId") or row["rfc_message_id"], time.time(), thread_id),
+                        )
                     self.active = True
-                    self.active_issue = identifier
+                    self.active_issue = issue_id or thread_id
                     self.app.busy_repos.add(repo)
                     marked_busy = True
-                    self.runner.chat(
-                        "system",
-                        f"Email reply received for {identifier} ({live.get('title')}):\n> {reply['body'][:500]}",
-                        repo=repo,
+                    label = f"{issue_id} ({row['subject']})" if issue_id else row["subject"]
+                    self.runner.chat("system", f"Email reply from Kian on {label}:\n> {reply['body'][:500]}", repo=repo)
+                    prompt = (
+                        f"[Gmail Reply Received] Kian replied to your email thread `{thread_id}`"
+                        + (f" regarding Linear issue `{issue_id}`" if issue_id else "")
+                        + f" (Subject: {row['subject']}):\n\n{redact(reply['body'])}\n\n"
+                        "Handle Kian's reply using your normal Symphony tools: "
+                        "if he approved or answered your question, save the finalized plan with `symphony.set_plan`, "
+                        "move the issue to `Todo` with `symphony.set_issue_state`, and send a short confirmation reply "
+                        f"with `symphony.send_email(repo={repo!r}, thread_id={thread_id!r}, expect_reply=False, ...)`. "
+                        "If he asked for changes or a follow-up, reply on the same thread with `expect_reply=True`. "
+                        "If he declined, leave it in Backlog (or cancel if asked) and confirm briefly with `expect_reply=False`."
                     )
-                    prompt = build_reply_prompt(live, row, reply["body"])
-                    await self.app.respond(repo, prompt, (identifier,))
-                    if ctx["handled"]:
-                        processed += 1
+                    await self.app.respond(repo, prompt, (issue_id,) if issue_id else ())
+                    processed += 1
                 except (OSError, RuntimeError, TimeoutError, ValueError) as error:
                     self.last_error = redact(str(error))[:400]
                     if marked_busy:
-                        self.runner.chat("system", f"Could not process email reply for {identifier}: {self.last_error}", repo=repo)
+                        self.runner.chat("system", f"Could not handle email reply on {thread_id}: {self.last_error}", repo=repo)
                 finally:
-                    self._pending_reply.pop(identifier, None)
                     if marked_busy:
                         self.app.busy_repos.discard(repo)
                         if self.app.repo_queues.get(repo) and not self.app._manual_pause():
