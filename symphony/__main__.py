@@ -67,7 +67,7 @@ SYNTAX_THEMES = {"neutral", "github", "nord"}
 CONFIG_ACTION_FIELDS = {
     "set_opencode_key": {"action", "apiKey"},
     "clear_opencode_key": {"action"},
-    "set_worker_models": {"action", "tier1", "tier2"},
+    "set_worker_models": {"action", "coordinator", "tier1", "tier2"},
     "set_gmail_credentials": {"action", "clientId", "clientSecret", "refreshToken", "recipient"},
     "clear_gmail_credentials": {"action"},
     "test_gmail": {"action"},
@@ -1204,15 +1204,20 @@ class Symphony:
         }
 
     def worker_models_state(self):
+        coordinator_options = []
         options = []
         seen = set()
         for model_id, label in (self.coordinator.models or DEFAULT_MODELS).items():
+            coordinator_options.append({"id": model_id, "label": label})
             options.append({"id": model_id, "label": f"{label} (Antigravity)", "provider": "antigravity"})
             seen.add(model_id)
         for model_id, label in OPENCODE_WORKER_MODELS.items():
             if model_id not in seen:
                 options.append({"id": model_id, "label": label, "provider": "opencode"})
                 seen.add(model_id)
+        coordinator = self.coordinator.current_model()
+        if coordinator and all(item["id"] != coordinator for item in coordinator_options):
+            coordinator_options.append({"id": coordinator, "label": coordinator})
         tier1 = self.runner.tier_model("tier1")
         tier2 = self.runner.tier_model("tier2")
         for current in (tier1, tier2):
@@ -1220,7 +1225,13 @@ class Symphony:
                 provider = "opencode" if is_opencode_model(current) else "antigravity"
                 options.append({"id": current, "label": current, "provider": provider})
                 seen.add(current)
-        return {"tier1": tier1, "tier2": tier2, "options": options}
+        return {
+            "coordinator": coordinator,
+            "coordinatorOptions": coordinator_options,
+            "tier1": tier1,
+            "tier2": tier2,
+            "options": options,
+        }
 
     async def config_state(self):
         login = self.active_login()
@@ -1262,13 +1273,22 @@ class Symphony:
                 raise ValueError("Expected a custom MCP server object.")
             self.coordinator.save_custom_servers(body["servers"])
         elif action == "set_worker_models":
+            coordinator_model = body["coordinator"]
             tier1 = body["tier1"]
             tier2 = body["tier2"]
-            allowed_ids = {item["id"] for item in self.worker_models_state()["options"]}
-            if (not isinstance(tier1, str) or not isinstance(tier2, str)
-                    or tier1 not in allowed_ids or tier2 not in allowed_ids):
-                raise ValueError("Choose supported models for Tier 1 and Tier 2 workers.")
-            self.runner.save_settings({TIER1_MODEL_SETTING: tier1, TIER2_MODEL_SETTING: tier2})
+            models_state = self.worker_models_state()
+            allowed_coord = {item["id"] for item in models_state["coordinatorOptions"]}
+            allowed_workers = {item["id"] for item in models_state["options"]}
+            if (not isinstance(coordinator_model, str) or coordinator_model not in allowed_coord
+                    or not isinstance(tier1, str) or not isinstance(tier2, str)
+                    or tier1 not in allowed_workers or tier2 not in allowed_workers):
+                raise ValueError("Choose supported models for Coordinator, Tier 1, and Tier 2.")
+            self.runner.save_settings({
+                "model": coordinator_model,
+                TIER1_MODEL_SETTING: tier1,
+                TIER2_MODEL_SETTING: tier2,
+            })
+            self.coordinator.status_wake.set()
             self.runner.wake.set()
         elif action == "set_gmail_credentials":
             await self.gardener.gmail.save_credentials(

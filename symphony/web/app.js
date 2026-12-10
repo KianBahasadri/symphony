@@ -38,6 +38,7 @@ const configAppearanceTimestamps = byId("config-appearance-timestamps");
 const configAppearanceTheme = byId("config-appearance-theme");
 const configAppearanceSyntaxTheme = byId("config-appearance-syntax-theme");
 const configAppearanceFeedback = byId("config-appearance-feedback");
+const configWorkerCoordinator = byId("config-worker-coordinator");
 const configWorkerTier1 = byId("config-worker-tier1");
 const configWorkerTier2 = byId("config-worker-tier2");
 const configWorkerModelsFeedback = byId("config-worker-models-feedback");
@@ -812,23 +813,29 @@ function renderConfigSkills(data) {
 function renderWorkerModelsConfig(workerModels) {
   if (!configWorkerTier1 || !configWorkerTier2) return;
   if (!workerModels) {
+    if (configWorkerCoordinator) configWorkerCoordinator.disabled = true;
     configWorkerTier1.disabled = true;
     configWorkerTier2.disabled = true;
     return;
   }
+  const coordOptions = Array.isArray(workerModels.coordinatorOptions) ? workerModels.coordinatorOptions : [];
   const options = Array.isArray(workerModels.options) ? workerModels.options : [];
-  for (const [select, current] of [
-    [configWorkerTier1, workerModels.tier1 || ""],
-    [configWorkerTier2, workerModels.tier2 || ""],
-  ]) {
-    select.replaceChildren(...options.map((item) => {
+  const pairs = [
+    [configWorkerTier1, workerModels.tier1 || "", options],
+    [configWorkerTier2, workerModels.tier2 || "", options],
+  ];
+  if (configWorkerCoordinator) {
+    pairs.unshift([configWorkerCoordinator, workerModels.coordinator || "", coordOptions]);
+  }
+  for (const [select, current, list] of pairs) {
+    select.replaceChildren(...list.map((item) => {
       const option = element("option", item.label || item.id);
       option.value = item.id;
       option.selected = item.id === current;
       return option;
     }));
     if (current) select.value = current;
-    select.disabled = configPending || !options.length;
+    select.disabled = configPending || !list.length;
   }
 }
 
@@ -5316,13 +5323,18 @@ configAppearanceTheme?.addEventListener("change", () => {
 configAppearanceSyntaxTheme?.addEventListener("change", () => {
   saveAppearanceChange({syntaxTheme: configAppearanceSyntaxTheme.value});
 });
-for (const select of [configWorkerTier1, configWorkerTier2]) {
+for (const select of [configWorkerCoordinator, configWorkerTier1, configWorkerTier2]) {
   select?.addEventListener("change", () => {
-    if (!configWorkerTier1?.value || !configWorkerTier2?.value) return;
+    if (!configWorkerCoordinator?.value || !configWorkerTier1?.value || !configWorkerTier2?.value) return;
     mutateConfig(
-      {action: "set_worker_models", tier1: configWorkerTier1.value, tier2: configWorkerTier2.value},
+      {
+        action: "set_worker_models",
+        coordinator: configWorkerCoordinator.value,
+        tier1: configWorkerTier1.value,
+        tier2: configWorkerTier2.value,
+      },
       configWorkerModelsFeedback,
-      "Worker models saved.",
+      "Models saved.",
     );
   });
 }

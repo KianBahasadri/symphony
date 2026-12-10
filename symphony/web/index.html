@@ -301,9 +301,13 @@
         <p id="config-appearance-feedback" class="config-feedback muted" role="status"></p>
       </section>
       <section class="config-section config-worker-models" aria-labelledby="config-worker-models-heading">
-        <h2 id="config-worker-models-heading">Worker Models</h2>
-        <p class="muted config-note">Tier 1 handles routine coding; Tier 2 handles escalation and difficult debugging. Decision-making stays with the coordinator.</p>
+        <h2 id="config-worker-models-heading">Models</h2>
+        <p class="muted config-note">Coordinator handles planning and triage; Tier 1 handles routine coding; Tier 2 handles escalation and difficult debugging.</p>
         <div class="config-appearance-grid">
+          <label class="config-controls" for="config-worker-coordinator">
+            <span>Coordinator (Planning &amp; Triage)</span>
+            <select id="config-worker-coordinator" aria-label="Coordinator model" disabled></select>
+          </label>
           <label class="config-controls" for="config-worker-tier1">
             <span>Tier 1 (Coding)</span>
             <select id="config-worker-tier1" aria-label="Tier 1 worker model" disabled></select>

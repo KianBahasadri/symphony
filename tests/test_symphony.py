@@ -4314,15 +4314,31 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
             os.environ.pop("SYMPHONY_WORKER_MODEL", None)
             os.environ.pop("SYMPHONY_ESCALATION_MODEL", None)
             cfg = await app.config_state()
+            self.assertEqual(cfg["workerModels"]["coordinator"], "gemini-4-neon-high")
             self.assertEqual(cfg["workerModels"]["tier1"], "gemini-4-hydrogen-medium")
             self.assertEqual(cfg["workerModels"]["tier2"], "gemini-4-neon-medium")
             option_ids = {item["id"] for item in cfg["workerModels"]["options"]}
+            coord_ids = {item["id"] for item in cfg["workerModels"]["coordinatorOptions"]}
+            self.assertIn("gemini-4-neon-high", coord_ids)
+            self.assertNotIn(OPENCODE_FLASH_MODEL, coord_ids)
             self.assertIn("gemini-4-hydrogen-medium", option_ids)
             self.assertIn("gemini-4-neon-medium", option_ids)
             self.assertIn(OPENCODE_FLASH_MODEL, option_ids)
 
             with self.assertRaisesRegex(ValueError, "Choose supported models"):
-                await app.update_config({"action": "set_worker_models", "tier1": "unknown-model", "tier2": "gemini-4-neon-medium"})
+                await app.update_config({
+                    "action": "set_worker_models",
+                    "coordinator": "gemini-4-neon-high",
+                    "tier1": "unknown-model",
+                    "tier2": "gemini-4-neon-medium",
+                })
+            with self.assertRaisesRegex(ValueError, "Choose supported models"):
+                await app.update_config({
+                    "action": "set_worker_models",
+                    "coordinator": OPENCODE_FLASH_MODEL,
+                    "tier1": "gemini-4-hydrogen-medium",
+                    "tier2": "gemini-4-neon-medium",
+                })
 
             # Run Tier 1 on default Hydrogen (Medium) -> passes directly via agy with secrets stripped.
             first = self.queue_task(REPO, "Implement default Tier-1 Hydrogen task")["issue"]
@@ -4361,14 +4377,18 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
                 self.assertFalse(call_rec["linear"])
                 self.assertFalse(call_rec["internal"])
 
-            # Switching Tier 1 & Tier 2 via Config persists in SQLite settings.
+            # Switching Coordinator, Tier 1, & Tier 2 via Config persists in SQLite settings.
             updated = await app.update_config({
                 "action": "set_worker_models",
+                "coordinator": "gemini-4-neon-xhigh",
                 "tier1": OPENCODE_FLASH_MODEL,
                 "tier2": "gemini-4-hydrogen-xhigh",
             })
+            self.assertEqual(updated["workerModels"]["coordinator"], "gemini-4-neon-xhigh")
             self.assertEqual(updated["workerModels"]["tier1"], OPENCODE_FLASH_MODEL)
             self.assertEqual(updated["workerModels"]["tier2"], "gemini-4-hydrogen-xhigh")
+            self.assertEqual(self.runner.setting("model"), "gemini-4-neon-xhigh")
+            self.assertEqual(app.coordinator.current_model(), "gemini-4-neon-xhigh")
             self.assertEqual(self.runner.setting(TIER1_MODEL_SETTING), OPENCODE_FLASH_MODEL)
             self.assertEqual(self.runner.setting(TIER2_MODEL_SETTING), "gemini-4-hydrogen-xhigh")
 

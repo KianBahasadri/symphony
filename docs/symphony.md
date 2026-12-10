@@ -333,10 +333,12 @@ coordinator turn:
   reports the stop outcome (including any failures) in Config. **Resume
   Symphony** explicitly releases the pause. Manual pauses and hard stops persist
   in SQLite `settings` across restarts.
-- **Worker Models:** Persists **Tier 1 (Coding)** and **Tier 2 (Debugging & Escalation)**
-  worker models in SQLite `settings` (`worker_tier1_model`, `worker_tier2_model`) via
-  `POST /api/config` (`action: "set_worker_models"`). Each tier accepts any available
-  Antigravity (`agy`) model or configured OpenCode Go model, defaulting to
+- **Models:** Persists **Coordinator (Planning & Triage)**, **Tier 1 (Coding)**, and
+  **Tier 2 (Debugging & Escalation)** models in SQLite `settings` (`model`,
+  `worker_tier1_model`, `worker_tier2_model`) via `POST /api/config`
+  (`action: "set_worker_models"`). Coordinator accepts any available Antigravity model
+  (default `gemini-4-neon-high`, synced with `/model`), while each worker tier accepts
+  any available Antigravity (`agy`) model or configured OpenCode Go model, defaulting to
   `gemini-4-hydrogen-medium` for Tier 1 and `gemini-4-neon-medium` for Tier 2.
 - **Idle Backlog Gardener (Neon) & Gmail:** Optional background triaging
   (`symphony/gardener.py`, controlled in **Config → Idle Backlog Gardener** and
