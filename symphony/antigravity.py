@@ -791,6 +791,7 @@ class Antigravity:
         self.turns = {}
         self.active_procs = {}
         self.escalation_procs = {}
+        self.gardener_procs = {}
         self.interrupted_repos = set()
         self.streams = {}
         self.activities = {}
@@ -1484,6 +1485,10 @@ class Antigravity:
         if saved and (saved.startswith("gemini-") or saved.startswith("claude-") or saved in self.models):
             return saved
         return DEFAULT_CHAT_MODEL
+
+    def neon_model(self):
+        current = self.current_model()
+        return current if "neon" in current.lower() else DEFAULT_CHAT_MODEL
 
     def consume_turn_tokens(self, repo):
         return self.turn_token_usage.pop(repo, None)
@@ -2558,6 +2563,101 @@ class Antigravity:
         self.status_wake.set()
         return model
 
+    async def run_neon_decision(self, repo, prompt, cwd, *, timeout=240, reserve=30, model=None):
+        """Run a fresh read-only headless Neon (coordinator-level) decision turn with secrets stripped."""
+        chosen = model or self.neon_model()
+        deadline = time.monotonic() + timeout
+        attempts = max(1, len(self.accounts))
+        tried = set()
+        preferred = self.next_alternating_account(chosen, reserve=reserve) if self.accounts else ""
+        for attempt in range(attempts):
+            chosen_account = self.prepare_account(
+                chosen, repo, reserve=reserve, preferred=preferred, tried=tried,
+            )
+            self._begin_account_use(chosen_account)
+            try:
+                return await self._run_neon_decision_once(
+                    repo, prompt, cwd,
+                    timeout=max(0, deadline - time.monotonic()), model=chosen, account_id=chosen_account,
+                )
+            except UsageLimitError as error:
+                if chosen_account:
+                    tried.add(chosen_account)
+                failure = error
+            finally:
+                self._end_account_use(chosen_account, self._worker_token_path(chosen_account))
+                self.status_wake.set()
+            next_account = self._pick_available_account(
+                chosen_account, chosen, reserve=reserve, tried=tried,
+            )
+            if attempt + 1 == attempts or not next_account:
+                raise failure
+            preferred = next_account
+
+    async def _run_neon_decision_once(self, repo, prompt, cwd, *, timeout, model, account_id=""):
+        args = self._agy_stream_args(prompt, model, "")
+        process = await asyncio.create_subprocess_exec(
+            *args,
+            cwd=cwd,
+            env=self.agy_env(worker=True, account_id=account_id),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            start_new_session=True,
+            limit=4 * 1024 * 1024,
+        )
+        proc_key = f"{repo}:{uuid4().hex[:8]}"
+        self.gardener_procs[proc_key] = process
+        result_payload = None
+        streamed = []
+        raw_tail = []
+        last_error = ""
+        try:
+            async with asyncio.timeout(timeout):
+                async for raw in process.stdout:
+                    decoded = raw.decode("utf-8", errors="replace")
+                    event = _parse_json_line(decoded)
+                    if event is None:
+                        text = decoded.strip()
+                        if text:
+                            raw_tail.append(text)
+                            if len(raw_tail) > 20:
+                                raw_tail.pop(0)
+                        continue
+                    if event.get("event") == "step_update":
+                        step = event.get("step_update") or {}
+                        delta = step.get("text_delta")
+                        if isinstance(delta, str) and delta:
+                            streamed.append(delta)
+                    elif event.get("event") == "result":
+                        result_payload = event.get("result") or event
+                exit_code = await process.wait()
+        finally:
+            if self.gardener_procs.get(proc_key) is process:
+                self.gardener_procs.pop(proc_key, None)
+            await stop_process(process)
+        if isinstance(result_payload, dict):
+            usage = result_payload.get("usage")
+            if isinstance(usage, dict):
+                self.runner.record_token_usage(
+                    "gardener", repo, model,
+                    input_tokens=usage.get("input_tokens"),
+                    output_tokens=usage.get("output_tokens"),
+                    total_tokens=usage.get("total_tokens"),
+                    cost_usd=None,
+                )
+            status = str(result_payload.get("status") or "").upper()
+            if status and status != "SUCCESS":
+                last_error = str(result_payload.get("error") or f"Antigravity exited with {status}.")
+        if exit_code or last_error:
+            msg = last_error or (" ".join(raw_tail)[-500:] if raw_tail else f"Neon triage exited {exit_code}.")
+            if is_usage_error(msg):
+                self.record_usage_error(msg, repo=repo, model=model, account_id=account_id)
+                raise UsageLimitError(msg[:1000], (result_payload or {}).get("conversation_id") or "")
+            raise RuntimeError(redact(msg)[:1000])
+        reply = str((result_payload or {}).get("response") or "".join(streamed)).strip()
+        return redact(reply)
+
     async def hard_stop_all(self):
         """Stop all active coordinator and escalation subprocesses cleanly."""
         repos = list(dict.fromkeys([*self.turns.keys(), *self.active_procs.keys()]))
@@ -2583,6 +2683,10 @@ class Antigravity:
                 stopped_escalations.append(issue)
             except (OSError, RuntimeError, TimeoutError) as error:
                 failed.append({"kind": "escalation", "id": issue, "error": str(error) or "Could not stop escalation subprocess."})
+        for key, proc in list(self.gardener_procs.items()):
+            with suppress(OSError, RuntimeError, TimeoutError):
+                await stop_process(proc)
+            self.gardener_procs.pop(key, None)
         return {"coordinators": stopped_repos, "escalations": stopped_escalations, "failed": failed}
 
     async def close(self):
@@ -2593,7 +2697,7 @@ class Antigravity:
             async with asyncio.timeout(8):
                 await asyncio.gather(*(active[-1] for _, active in requests), return_exceptions=True)
         await self.cancel_login()
-        for procs in (self.active_procs, self.escalation_procs):
+        for procs in (self.active_procs, self.escalation_procs, self.gardener_procs):
             for process in list(procs.values()):
                 await stop_process(process)
             procs.clear()

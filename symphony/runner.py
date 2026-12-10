@@ -201,6 +201,26 @@ CREATE TABLE IF NOT EXISTS token_usage (
     recorded REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS token_usage_breakdown ON token_usage(source, repo, model);
+CREATE TABLE IF NOT EXISTS backlog_triage (
+    issue TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    issue_updated TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    question TEXT NOT NULL DEFAULT '',
+    draft_plan TEXT NOT NULL DEFAULT '',
+    preview INTEGER NOT NULL DEFAULT 0,
+    thread_id TEXT NOT NULL DEFAULT '',
+    last_message_id TEXT NOT NULL DEFAULT '',
+    rfc_message_id TEXT NOT NULL DEFAULT '',
+    subject TEXT NOT NULL DEFAULT '',
+    eligible_after REAL NOT NULL DEFAULT 0,
+    emailed_at REAL NOT NULL DEFAULT 0,
+    updated REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS backlog_triage_state_repo ON backlog_triage(state, repo);
 """
 
 

@@ -27,6 +27,7 @@ from uuid import uuid4
 
 from .antigravity import Antigravity, DEFAULT_MODELS, KUBECTL_BRIDGE_SECONDS, TOOL_SPECS, is_usage_error
 from .execution import card_stage, execution_payload, history_summary
+from .gardener import BacklogGardener
 from .intake import SESSION_ID_RE as INTAKE_SESSION_ID_RE, IntakeService, http_shortcuts_export
 from .issue_details import coordinator_markdown, issue_details, markdown, open_asset, read_repo_file
 from .metrics import render_metrics
@@ -67,6 +68,11 @@ CONFIG_ACTION_FIELDS = {
     "set_opencode_key": {"action", "apiKey"},
     "clear_opencode_key": {"action"},
     "set_worker_models": {"action", "tier1", "tier2"},
+    "set_gmail_credentials": {"action", "clientId", "clientSecret", "refreshToken", "recipient"},
+    "clear_gmail_credentials": {"action"},
+    "test_gmail": {"action"},
+    "gardener_run_now": {"action"},
+    "gardener_poll_replies": {"action"},
     "antigravity_login": {"action"},
     "antigravity_complete_login": {"action", "code"},
     "antigravity_cancel_login": {"action"},
@@ -346,6 +352,7 @@ class Symphony:
         self.version = web_version()
         self.intake = IntakeService(root, self.runner, lambda: self.linear.token)
         self.active_intakes = 0
+        self.gardener = BacklogGardener(self)
 
     async def refresh_projects(self):
         async with self.projects_lock:
@@ -1222,6 +1229,8 @@ class Symphony:
             "control": self.control_state(),
             "appearance": self.appearance_state(),
             "workerModels": self.worker_models_state(),
+            "gardener": self.gardener.state(),
+            "gmail": self.gardener.gmail.status(),
             "autoUpdate": self.runner.auto_update_enabled(),
             "coordinatorSecrets": sorted(self.coordinator.coordinator_secrets),
             "customMcpServers": self.coordinator.custom_mcp_servers,
@@ -1261,6 +1270,27 @@ class Symphony:
                 raise ValueError("Choose supported models for Tier 1 and Tier 2 workers.")
             self.runner.save_settings({TIER1_MODEL_SETTING: tier1, TIER2_MODEL_SETTING: tier2})
             self.runner.wake.set()
+        elif action == "set_gmail_credentials":
+            await self.gardener.gmail.save_credentials(
+                body["clientId"], body["clientSecret"], body["refreshToken"], body["recipient"],
+            )
+        elif action == "clear_gmail_credentials":
+            self.gardener.gmail.clear_credentials()
+        elif action == "test_gmail":
+            await self.gardener.gmail.send(
+                "[Symphony] Gmail connection test",
+                "Symphony Gmail integration is connected and ready for idle Backlog triage.",
+            )
+        elif action == "set_gardener_settings":
+            allowed = {"action", "enabled", "autoFixBugs", "staleDays", "idleMinutes",
+                       "dailyEmailLimit", "dailyAutofixLimit"}
+            if not set(body) <= allowed or len(body) < 2:
+                raise ValueError("Unsupported config fields.")
+            self.gardener.save_settings(body)
+        elif action == "gardener_run_now":
+            self.runner.job(self.gardener.run_triage_once(manual=True))
+        elif action == "gardener_poll_replies":
+            self.runner.job(self.gardener.poll_replies_once())
         elif action == "set_opencode_key":
             await self.runner.set_opencode_go_key(body["apiKey"])
             self.runner.wake.set()
@@ -1503,7 +1533,7 @@ class Symphony:
         return state
 
     async def idle(self):
-        if self.any_busy() or self.any_queued() or self.active_intakes > 0:
+        if self.any_busy() or self.any_queued() or self.active_intakes > 0 or self.gardener.active:
             return False
         tasks = self.runner.status()
         if any(task["phase"] in ACTIVE_PHASES for task in tasks):
@@ -1887,6 +1917,7 @@ class Symphony:
         except (OSError, RuntimeError, TimeoutError) as error:
             self.runner.chat("system", str(error) or "Antigravity initialization failed.")
         self.runner.job(self.coordinator.poll_status())
+        self.runner.job(self.gardener.loop())
         self.runner.wake.set()
 
 

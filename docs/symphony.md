@@ -338,6 +338,25 @@ coordinator turn:
   `POST /api/config` (`action: "set_worker_models"`). Each tier accepts any available
   Antigravity (`agy`) model or configured OpenCode Go model, defaulting to
   `gemini-4-hydrogen-medium` for Tier 1 and `gemini-4-neon-medium` for Tier 2.
+- **Idle Backlog Gardener (Neon) & Gmail:** Optional background triaging
+  (`symphony/gardener.py`, controlled in **Config → Idle Backlog Gardener** and
+  **Config → Gmail**). When an enrolled, non-paused repository has no active worker,
+  coordinator turn, or pending email thread for the configured idle window (default
+  20 minutes) and Gemini quota is above 30%, Symphony runs a read-only, secret-stripped
+  **Neon** coordinator-level decision pass (`run_neon_decision`, never Tier 1/2 workers)
+  on the highest-priority unblocked `Backlog` issue (skipping `Unsure`):
+  - Clear, small `Bug`-labeled issues (estimate `<= 2`, non-sensitive) auto-save
+    `## Proposed Plan` and move to `Todo` (capped by `dailyAutofixLimit`).
+  - Mostly clear issues with one blocking ambiguity email verified context, the single
+    question, and a recommended default via the Gmail REST API (`gmail.googleapis.com`
+    over HTTPS `443`, credentials stored privately at
+    `home/.gemini/antigravity-cli/symphony-gmail.json` with mode `0600`).
+  - Underspecified issues untouched for `staleDays` (default 3 days) email a drafted
+    `## Proposed Plan`.
+  - Authenticated Gmail replies (verified via Google's `SENT` label on the tracked
+    `threadId`, ignoring Symphony's own `X-Symphony-Gardener: outbound` messages) are
+    interpreted by Neon to approve (`## Proposed Plan` + `Todo`), revise in-thread, or
+    decline/cancel. Active triage pauses `GET /idle` so `symphony-updater` waits cleanly.
 - **Appearance:** Persists **Chat timestamps** (showing message timestamps in
   the chat pane) and **Theme** (`system`, `light`, or `dark`) in SQLite
   `settings` via `POST /api/config` (`action: "set_appearance"`).

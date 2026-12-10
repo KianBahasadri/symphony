@@ -41,6 +41,27 @@ const configAppearanceFeedback = byId("config-appearance-feedback");
 const configWorkerTier1 = byId("config-worker-tier1");
 const configWorkerTier2 = byId("config-worker-tier2");
 const configWorkerModelsFeedback = byId("config-worker-models-feedback");
+const configGardenerStatus = byId("config-gardener-status");
+const configGardenerEnabled = byId("config-gardener-enabled");
+const configGardenerAutofix = byId("config-gardener-autofix");
+const configGardenerIdleMinutes = byId("config-gardener-idle-minutes");
+const configGardenerStaleDays = byId("config-gardener-stale-days");
+const configGardenerEmailLimit = byId("config-gardener-email-limit");
+const configGardenerAutofixLimit = byId("config-gardener-autofix-limit");
+const configGardenerRun = byId("config-gardener-run");
+const configGardenerReplies = byId("config-gardener-replies");
+const configGardenerRecent = byId("config-gardener-recent");
+const configGardenerFeedback = byId("config-gardener-feedback");
+const configGmailStatus = byId("config-gmail-status");
+const configGmailForm = byId("config-gmail-form");
+const configGmailClientId = byId("config-gmail-client-id");
+const configGmailClientSecret = byId("config-gmail-client-secret");
+const configGmailRefreshToken = byId("config-gmail-refresh-token");
+const configGmailRecipient = byId("config-gmail-recipient");
+const configGmailSave = byId("config-gmail-save");
+const configGmailTest = byId("config-gmail-test");
+const configGmailClear = byId("config-gmail-clear");
+const configGmailFeedback = byId("config-gmail-feedback");
 const configAutoUpdate = byId("config-auto-update");
 const hardStopDialog = byId("hard-stop-dialog");
 const hardStopWorkList = byId("hard-stop-work-list");
@@ -811,6 +832,70 @@ function renderWorkerModelsConfig(workerModels) {
   }
 }
 
+function renderGardenerConfig(gardener) {
+  if (!configGardenerEnabled) return;
+  const controls = [
+    configGardenerEnabled, configGardenerAutofix, configGardenerIdleMinutes,
+    configGardenerStaleDays, configGardenerEmailLimit, configGardenerAutofixLimit,
+    configGardenerRun, configGardenerReplies,
+  ];
+  if (!gardener) {
+    setFeedback(configGardenerStatus, "Loading gardener status…");
+    for (const el of controls) if (el) el.disabled = true;
+    if (configGardenerRecent) configGardenerRecent.hidden = true;
+    return;
+  }
+  configGardenerEnabled.checked = Boolean(gardener.enabled);
+  configGardenerAutofix.checked = Boolean(gardener.autoFixBugs);
+  configGardenerIdleMinutes.value = String(gardener.idleMinutes ?? 20);
+  configGardenerStaleDays.value = String(gardener.staleDays ?? 3);
+  configGardenerEmailLimit.value = String(gardener.dailyEmailLimit ?? 3);
+  configGardenerAutofixLimit.value = String(gardener.dailyAutofixLimit ?? 2);
+  const parts = [
+    gardener.active ? `Triaging ${gardener.activeIssue || "Backlog"}…` : (gardener.enabled ? "Enabled." : "Disabled."),
+    gardener.awaitingReplyCount ? `${gardener.awaitingReplyCount} awaiting email reply.` : "",
+    gardener.lastError ? `Last error: ${gardener.lastError}` : "",
+  ].filter(Boolean);
+  setFeedback(configGardenerStatus, parts.join(" "), Boolean(gardener.lastError));
+  const disabled = configPending;
+  for (const el of controls) if (el) el.disabled = disabled;
+  if (configGardenerRun) configGardenerRun.disabled = disabled || Boolean(gardener.active);
+  const recent = Array.isArray(gardener.recent) ? gardener.recent : [];
+  if (configGardenerRecent) {
+    if (recent.length) {
+      configGardenerRecent.textContent = recent
+        .slice(0, 5)
+        .map((row) => `${row.issue} (${row.state}${row.kind ? ": " + row.kind : ""})`)
+        .join(" · ");
+      configGardenerRecent.hidden = false;
+    } else {
+      configGardenerRecent.hidden = true;
+    }
+  }
+}
+
+function renderGmailConfig(gmail) {
+  if (!configGmailStatus) return;
+  const inputs = [configGmailClientId, configGmailClientSecret, configGmailRefreshToken, configGmailRecipient, configGmailSave];
+  if (!gmail) {
+    setFeedback(configGmailStatus, "Loading Gmail status…");
+    for (const el of [...inputs, configGmailTest, configGmailClear]) if (el) el.disabled = true;
+    return;
+  }
+  if (gmail.malformed) {
+    setFeedback(configGmailStatus, "Stored Gmail credentials are unreadable. Replace or remove them.", true);
+  } else if (gmail.configured) {
+    const rec = gmail.recipient && gmail.recipient !== gmail.email ? ` → ${gmail.recipient}` : "";
+    setFeedback(configGmailStatus, `Connected as ${gmail.email || "Gmail"}${rec}.`);
+  } else {
+    setFeedback(configGmailStatus, "Not configured.");
+  }
+  const disabled = configPending;
+  for (const el of inputs) if (el) el.disabled = disabled;
+  if (configGmailTest) configGmailTest.disabled = disabled || !gmail.configured;
+  if (configGmailClear) configGmailClear.disabled = disabled || (!gmail.configured && !gmail.malformed);
+}
+
 function renderOpenCodeConfig(openCode) {
   if (!openCode) {
     setFeedback(configOpenCodeStatus, "Loading OpenCode Go status…");
@@ -953,6 +1038,8 @@ function renderConfigProviders() {
   if (configAppearanceTheme) configAppearanceTheme.disabled = configPending;
   if (configAppearanceSyntaxTheme) configAppearanceSyntaxTheme.disabled = configPending;
   renderWorkerModelsConfig(data?.workerModels || null);
+  renderGardenerConfig(data?.gardener || null);
+  renderGmailConfig(data?.gmail || null);
   if (configAutoUpdate) {
     configAutoUpdate.checked = data?.autoUpdate !== false;
     configAutoUpdate.disabled = !data || configPending;
@@ -5239,6 +5326,48 @@ for (const select of [configWorkerTier1, configWorkerTier2]) {
     );
   });
 }
+function saveGardenerSettings() {
+  const payload = {
+    action: "set_gardener_settings",
+    enabled: Boolean(configGardenerEnabled?.checked),
+    autoFixBugs: Boolean(configGardenerAutofix?.checked),
+    idleMinutes: Number.parseInt(configGardenerIdleMinutes?.value || "20", 10),
+    staleDays: Number.parseInt(configGardenerStaleDays?.value || "3", 10),
+    dailyEmailLimit: Number.parseInt(configGardenerEmailLimit?.value || "3", 10),
+    dailyAutofixLimit: Number.parseInt(configGardenerAutofixLimit?.value || "2", 10),
+  };
+  mutateConfig(payload, configGardenerFeedback, "Gardener settings saved.");
+}
+for (const el of [
+  configGardenerEnabled, configGardenerAutofix, configGardenerIdleMinutes,
+  configGardenerStaleDays, configGardenerEmailLimit, configGardenerAutofixLimit,
+]) {
+  el?.addEventListener("change", saveGardenerSettings);
+}
+configGardenerRun?.addEventListener("click", () => {
+  mutateConfig({action: "gardener_run_now"}, configGardenerFeedback, "Triggered Neon triage check.");
+});
+configGardenerReplies?.addEventListener("click", () => {
+  mutateConfig({action: "gardener_poll_replies"}, configGardenerFeedback, "Checking Gmail replies…");
+});
+configGmailForm?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  await mutateConfig({
+    action: "set_gmail_credentials",
+    clientId: configGmailClientId?.value || "",
+    clientSecret: configGmailClientSecret?.value || "",
+    refreshToken: configGmailRefreshToken?.value || "",
+    recipient: configGmailRecipient?.value || "",
+  }, configGmailFeedback, "Gmail connected and saved.");
+  if (configGmailClientSecret) configGmailClientSecret.value = "";
+  if (configGmailRefreshToken) configGmailRefreshToken.value = "";
+});
+configGmailTest?.addEventListener("click", () => {
+  mutateConfig({action: "test_gmail"}, configGmailFeedback, "Test email sent.");
+});
+configGmailClear?.addEventListener("click", () => {
+  mutateConfig({action: "clear_gmail_credentials"}, configGmailFeedback, "Gmail credentials removed.");
+});
 configAutoUpdate?.addEventListener("change", () => {
   mutateConfig({action: "set_auto_update", autoUpdate: configAutoUpdate.checked},
     byId("config-updates-feedback"), "Update setting saved.");
