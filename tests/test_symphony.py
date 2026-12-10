@@ -36,7 +36,8 @@ from symphony.mcp_bridge import handle_message as mcp_handle_message
 from symphony.preview import PENDING_VIDEO, VIDEO_KEEP, VIDEO_LIMIT, VIDEO_NAME, WEBM_HEADER, open_video, prune_videos
 from symphony.runner import (
     AGENTS_BYTES, BusyError, CLOSED_IN_LINEAR_DETAIL, DISPATCH_TIER_PREFIX, ESCALATION_MODEL as RUNNER_ESCALATION_MODEL,
-    NOTES_LINES, Runner, install_agent_instructions, shared_agents, worker_prompt,
+    NOTES_LINES, OPENCODE_FLASH_MODEL, TIER1_MODEL_SETTING, TIER2_MODEL_SETTING, WORKER_MODEL,
+    Runner, install_agent_instructions, shared_agents, worker_prompt,
 )
 from symphony.services import (
     CreatedIssueError, Linear, ci_workflows, estimate_scale, git as symphony_git,
@@ -295,18 +296,18 @@ if os.environ.get("FIXTURE_AGY_ERROR"):
     print(json.dumps({"event": "result", "result": {"status": "ERROR", "error": os.environ["FIXTURE_AGY_ERROR"]}}), flush=True)
     sys.exit(1)
 
-if "Prior Tier-1 (DeepSeek-V4.1-Flash) failure receipt" in prompt:
+if "Prior Tier-1 (" in prompt and "failure receipt" in prompt:
     match = re.search(r"Implement ([A-Z]+-\d+) ", prompt)
     issue_id = match.group(1) if match else "KIAN-101"
     workspace = fixture_root / "runs" / issue_id
-    # Prove cold reset wiped any dirty file left by Flash.
+    # Prove cold reset wiped any dirty file left by Tier-1.
     assert not Path("flash-dirty.txt").exists(), "Worktree was not cold-reset before escalation!"
     (workspace / "escalation-prompt.txt").write_text(prompt)
     Path("verified.txt").write_text("Escalated\n")
     if os.environ.get("FIXTURE_ESC_BLOCK"):
         (workspace / "blocked.txt").write_text(os.environ["FIXTURE_ESC_BLOCK"])
     elif os.environ.get("FIXTURE_ESC_FAIL"):
-        print(json.dumps({"event": "result", "result": {"status": "ERROR", "error": "Hydrogen failed"}}), flush=True)
+        print(json.dumps({"event": "result", "result": {"status": "ERROR", "error": "Tier-2 failed"}}), flush=True)
         sys.exit(1)
     elif not os.environ.get("FIXTURE_ESC_SKIP_CHECKS"):
         (workspace / "checks.sh").write_text('test "$(cat verified.txt)" = Escalated\n')
@@ -317,6 +318,28 @@ if "Prior Tier-1 (DeepSeek-V4.1-Flash) failure receipt" in prompt:
             "status": "SUCCESS",
             "response": "Escalation completed.",
             "usage": {"input_tokens": 500, "output_tokens": 80, "total_tokens": 580},
+        },
+    }), flush=True)
+    sys.exit(0)
+
+if prompt.startswith("Implement ") and "in this Git worktree" in prompt:
+    match = re.search(r"Implement ([A-Z]+-\d+) ", prompt)
+    issue_id = match.group(1) if match else "KIAN-101"
+    workspace = fixture_root / "runs" / issue_id
+    Path("verified.txt").write_text(os.environ.get("FIXTURE_AGY_WORKER_CONTENT", "AgyWorker\n"))
+    if os.environ.get("FIXTURE_AGY_WORKER_BLOCK"):
+        (workspace / "blocked.txt").write_text(os.environ["FIXTURE_AGY_WORKER_BLOCK"])
+    elif os.environ.get("FIXTURE_AGY_WORKER_CHECKS_FAIL"):
+        (workspace / "checks.sh").write_text("exit 1\n")
+    elif not os.environ.get("FIXTURE_AGY_WORKER_SKIP_CHECKS"):
+        (workspace / "checks.sh").write_text('test -s verified.txt\n')
+    print(json.dumps({
+        "event": "result",
+        "result": {
+            "conversation_id": "conv-worker",
+            "status": "SUCCESS",
+            "response": "Worker completed.",
+            "usage": {"input_tokens": 300, "output_tokens": 60, "total_tokens": 360},
         },
     }), flush=True)
     sys.exit(0)
@@ -396,6 +419,7 @@ class SymphonyTests(unittest.IsolatedAsyncioTestCase):
             "GITHUB_TOKEN": "fixture",
             "LINEAR_WEBHOOK_SECRET": "fixture-webhook-secret",
             "FIXTURE_ROOT": str(self.root),
+            "SYMPHONY_WORKER_MODEL": OPENCODE_FLASH_MODEL,
         })
         context.start()
         self.addCleanup(context.stop)
@@ -1334,8 +1358,9 @@ EMPTY= # comment
         self.assertFalse(second_worker.exists())
 
         # Tool schemas enforce strict validation and no longer expose pure-read duplicates.
-        self.assertEqual(ESCALATION_MODEL, "gemini-4-hydrogen-high")
-        self.assertEqual(RUNNER_ESCALATION_MODEL, "gemini-4-hydrogen-high")
+        self.assertEqual(WORKER_MODEL, "gemini-4-hydrogen-medium")
+        self.assertEqual(ESCALATION_MODEL, "gemini-4-neon-medium")
+        self.assertEqual(RUNNER_ESCALATION_MODEL, "gemini-4-neon-medium")
         tools = {tool["name"]: tool for tool in TOOLS}
         self.assertEqual(tools["create_issue"]["inputSchema"], CREATE_ISSUE_SCHEMA)
         for name in ("set_plan", "set_issue_state", "create_issue", "list_repos", "worker_status",
@@ -2869,8 +2894,8 @@ else:
         self.runner.clear_closed_tasks({"KIAN-601", "KIAN-602"})
         stats = self.runner.stats()
         self.assertIn("Last 2 finished tasks", stats)
-        self.assertIn("1 passed on Flash", stats)
-        self.assertIn("0 auto-escalated & passed on Hydrogen", stats)
+        self.assertIn("1 passed on Tier 1", stats)
+        self.assertIn("0 auto-escalated & passed on Tier 2", stats)
         self.assertIn("1 parked", stats)
 
     async def test_refresh_issue_snapshot_reconciles_stopped_tasks_aged_out_of_window(self):
@@ -3250,7 +3275,9 @@ else:
         self.assertEqual(respond.await_args.args[2], (ISSUE,))
 
     async def test_plan_routes_to_saved_worker_and_applies_preview_override_before_dispatch(self):
+        self.seed_agy_token()
         app = self.app()
+        await app.coordinator.connect()
         app.linear = self.linear
         plan = "Review the updated dialog."
         for number, selected in enumerate((True, False), start=1):
@@ -3282,7 +3309,7 @@ else:
                     await asyncio.wait_for(self.runner.task_jobs[identifier], 3)
                     worker.assert_awaited_once_with(identifier)
                 task = self.runner.task(identifier)
-                self.assertEqual((task["tier"], task["preview"]), ("agy", int(selected)))
+                self.assertEqual((task["tier"], task["preview"]), ("tier2", int(selected)))
                 self.runner.change(identifier, phase="done")
 
     async def test_set_plan_validates_and_records_batch_candidates(self):
@@ -3551,7 +3578,7 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
         self.assertEqual(self.git(self.remote, "show", "main:verified.txt"), "Tested")
         self.assertFalse(self.runner.worktree(ISSUE).exists())
         task = self.runner.task(ISSUE)
-        self.assertEqual((task["tier"], task["escalated"], task["detail"]), ("flash", 0, "Done (Flash)."))
+        self.assertEqual((task["tier"], task["escalated"], task["detail"]), ("tier1", 0, "Done (DeepSeek Flash)."))
         # Zero agy subprocess calls occurred!
         self.assertFalse((self.root / "agy-calls.jsonl").exists())
 
@@ -4055,10 +4082,10 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
                     await self.phase("done", issue=task_id)
 
                 task = self.runner.task(task_id)
-                self.assertEqual(task["tier"], "agy")
+                self.assertEqual(task["tier"], "tier2")
                 self.assertEqual(task["escalated"], 1)
                 self.assertEqual(task["trigger"], expected_trigger)
-                self.assertEqual(task["detail"], "Done (Hydrogen).")
+                self.assertEqual(task["detail"], "Done (Neon (Medium)).")
                 self.assertEqual(self.git(self.remote, "show", "main:verified.txt"), "Escalated")
                 esc_prompt = (self.runner.artifacts(task_id) / "escalation-prompt.txt").read_text()
                 self.assertIn(f"Trigger: {expected_trigger}", esc_prompt)
@@ -4081,7 +4108,7 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
             await self.runner.dispatch_queued()
             await self.phase("parked", issue=issue)
         parked = self.runner.task(issue)
-        self.assertEqual((parked["tier"], parked["trigger"], parked["attempts"]), ("flash", "timeout", 1))
+        self.assertEqual((parked["tier"], parked["trigger"], parked["attempts"]), ("tier1", "timeout", 1))
         self.assertEqual(self.git(self.remote, "show", f"symphony/parked-{issue}:flash-dirty.txt"), "dirty-from-flash")
         self.runner.escalator.run_escalation_worker.assert_not_called()
         event, = self.runner.rows("SELECT detail FROM events WHERE delivered=0 AND issue=?", (issue,))
@@ -4251,8 +4278,8 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
             )
         await app.handle(REPO, "/stats", "/stats")
         stats_msg = self.runner.rows("SELECT text FROM chat WHERE repo=? ORDER BY id DESC LIMIT 1", (REPO,))[0]["text"]
-        self.assertIn("1 passed on Flash", stats_msg)
-        self.assertIn("1 auto-escalated & passed on Hydrogen", stats_msg)
+        self.assertIn("1 passed on Tier 1", stats_msg)
+        self.assertIn("1 auto-escalated & passed on Tier 2", stats_msg)
         self.assertIn("1 parked", stats_msg)
         self.assertIn("timeout: 1", stats_msg)
 
@@ -4264,19 +4291,86 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
         with self.runner.db:
             self.runner.db.execute(
                 """INSERT INTO tasks(issue,project,repo,title,plan,phase,tier,escalated,trigger,updated)
-                   VALUES ('KIAN-701','p',?,'Flash task','P','done','flash',0,'',1),
-                          ('KIAN-702','p',?,'Direct H2','P','finishing','agy',0,'',2)""",
+                   VALUES ('KIAN-701','p',?,'Flash task','P','done','tier1',0,'',1),
+                          ('KIAN-702','p',?,'Direct H2','P','finishing','tier2',0,'',2)""",
                 (REPO, REPO),
             )
         await self.runner.finish("KIAN-702")
         finished = self.runner.task("KIAN-702")
         self.assertEqual(finished["phase"], "done")
-        self.assertEqual(finished["detail"], "Done (Hydrogen).")
+        self.assertEqual(finished["detail"], "Done (Neon (Medium)).")
 
         stats = self.runner.stats()
-        self.assertIn("1 passed on Flash", stats)
-        self.assertIn("0 auto-escalated & passed on Hydrogen", stats)
-        self.assertIn("1 passed directly on Hydrogen", stats)
+        self.assertIn("1 passed on Tier 1", stats)
+        self.assertIn("0 auto-escalated & passed on Tier 2", stats)
+        self.assertIn("1 passed directly on Tier 2", stats)
+
+    async def test_configurable_worker_models_default_to_hydrogen_medium_and_neon_medium(self):
+        self.seed_agy_token()
+        app = self.app()
+        await app.coordinator.connect()
+
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SYMPHONY_WORKER_MODEL", None)
+            os.environ.pop("SYMPHONY_ESCALATION_MODEL", None)
+            cfg = await app.config_state()
+            self.assertEqual(cfg["workerModels"]["tier1"], "gemini-4-hydrogen-medium")
+            self.assertEqual(cfg["workerModels"]["tier2"], "gemini-4-neon-medium")
+            option_ids = {item["id"] for item in cfg["workerModels"]["options"]}
+            self.assertIn("gemini-4-hydrogen-medium", option_ids)
+            self.assertIn("gemini-4-neon-medium", option_ids)
+            self.assertIn(OPENCODE_FLASH_MODEL, option_ids)
+
+            with self.assertRaisesRegex(ValueError, "Choose supported models"):
+                await app.update_config({"action": "set_worker_models", "tier1": "unknown-model", "tier2": "gemini-4-neon-medium"})
+
+            # Run Tier 1 on default Hydrogen (Medium) -> passes directly via agy with secrets stripped.
+            first = self.queue_task(REPO, "Implement default Tier-1 Hydrogen task")["issue"]
+            with patch("symphony.runner.ci_runs", AsyncMock(return_value=[
+                {"path": ".github/workflows/test.yml", "status": "completed", "conclusion": "success"},
+            ])):
+                self.assertEqual(await self.runner.dispatch_queued(), [first])
+                await self.phase("done", issue=first)
+            done_first = self.runner.task(first)
+            self.assertEqual((done_first["tier"], done_first["escalated"], done_first["detail"]),
+                             ("tier1", 0, "Done (Hydrogen (Medium))."))
+            self.assertEqual(self.git(self.remote, "show", "main:verified.txt"), "AgyWorker")
+
+            # Run Tier 1 Hydrogen failure -> auto-escalates to Tier 2 Neon (Medium).
+            second = self.queue_task(REPO, "Escalate Hydrogen failure to Neon")["issue"]
+            with patch.dict(os.environ, {"FIXTURE_AGY_WORKER_CHECKS_FAIL": "1"}), \
+                 patch("symphony.runner.ci_runs", AsyncMock(return_value=[
+                     {"path": ".github/workflows/test.yml", "status": "completed", "conclusion": "success"},
+                 ])):
+                self.assertEqual(await self.runner.dispatch_queued(), [second])
+                await self.phase("done", issue=second)
+            done_second = self.runner.task(second)
+            self.assertEqual((done_second["tier"], done_second["escalated"], done_second["detail"]),
+                             ("tier2", 1, "Done (Neon (Medium))."))
+            self.assertEqual(self.git(self.remote, "show", "main:verified.txt"), "Escalated")
+
+            calls = [json.loads(line) for line in (self.root / "agy-calls.jsonl").read_text().splitlines()]
+            models_used = [c["args"][c["args"].index("--model") + 1] for c in calls]
+            self.assertEqual(models_used, [
+                "gemini-4-hydrogen-medium",
+                "gemini-4-hydrogen-medium",
+                "gemini-4-neon-medium",
+            ])
+            for call_rec in calls:
+                self.assertFalse(call_rec["github"])
+                self.assertFalse(call_rec["linear"])
+                self.assertFalse(call_rec["internal"])
+
+            # Switching Tier 1 & Tier 2 via Config persists in SQLite settings.
+            updated = await app.update_config({
+                "action": "set_worker_models",
+                "tier1": OPENCODE_FLASH_MODEL,
+                "tier2": "gemini-4-hydrogen-xhigh",
+            })
+            self.assertEqual(updated["workerModels"]["tier1"], OPENCODE_FLASH_MODEL)
+            self.assertEqual(updated["workerModels"]["tier2"], "gemini-4-hydrogen-xhigh")
+            self.assertEqual(self.runner.setting(TIER1_MODEL_SETTING), OPENCODE_FLASH_MODEL)
+            self.assertEqual(self.runner.setting(TIER2_MODEL_SETTING), "gemini-4-hydrogen-xhigh")
 
     async def test_push_without_matching_workflows_finishes_immediately(self):
         (self.repo / ".github/workflows/test.yml").write_text("on:\n  push:\n    paths: ['docs/**']\n")

@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 import urllib.request
 from uuid import uuid4
 
-from .runner import WORKER_MODEL, _opencode_step_usage
+from .runner import OPENCODE_FLASH_MODEL, _opencode_step_usage
 from .services import stop_process
 
 
@@ -619,7 +619,7 @@ class IntakeService:
             raise ValueError("Configure OpenCode Go in Symphony Config before using voice intake.")
         self._prepare_workspace()
         request_id = str(uuid4())
-        model = os.environ.get("SYMPHONY_INTAKE_MODEL") or os.environ.get("SYMPHONY_WORKER_MODEL") or WORKER_MODEL
+        model = os.environ.get("SYMPHONY_INTAKE_MODEL") or OPENCODE_FLASH_MODEL
         prompt = self.build_prompt(
             request_id,
             text,

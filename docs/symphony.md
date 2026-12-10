@@ -1,9 +1,10 @@
 # Symphony
 
 Symphony runs a per-repository **Antigravity CLI (`agy`)** coordinator alongside a
-zero-ceremony, sequential 2-tier coding pipeline (**DeepSeek-V4.1-Flash** via
-OpenCode Go with automatic escalation to **Gemini 4 Hydrogen High** via `agy`),
-while retaining cross-repository read and planning access across mapped projects.
+zero-ceremony, sequential 2-tier coding pipeline (configurable in **Config → Worker Models**,
+defaulting to **Gemini 4 Hydrogen Medium** for Tier 1 coding with automatic escalation to
+**Gemini 4 Neon Medium** for Tier 2 debugging, and supporting OpenCode Go models such as
+**DeepSeek-V4.1-Flash**), while retaining cross-repository read and planning access across mapped projects.
 Each Linear project needs a GitHub repository URL in its description or external
 links. Repositories are cloned on first use. Projects that link to the same
 repository share its worktree queue, coordinator conversation, and chat history.
@@ -332,6 +333,11 @@ coordinator turn:
   reports the stop outcome (including any failures) in Config. **Resume
   Symphony** explicitly releases the pause. Manual pauses and hard stops persist
   in SQLite `settings` across restarts.
+- **Worker Models:** Persists **Tier 1 (Coding)** and **Tier 2 (Debugging & Escalation)**
+  worker models in SQLite `settings` (`worker_tier1_model`, `worker_tier2_model`) via
+  `POST /api/config` (`action: "set_worker_models"`). Each tier accepts any available
+  Antigravity (`agy`) model or configured OpenCode Go model, defaulting to
+  `gemini-4-hydrogen-medium` for Tier 1 and `gemini-4-neon-medium` for Tier 2.
 - **Appearance:** Persists **Chat timestamps** (showing message timestamps in
   the chat pane) and **Theme** (`system`, `light`, or `dark`) in SQLite
   `settings` via `POST /api/config` (`action: "set_appearance"`).
@@ -391,11 +397,13 @@ shorter than four characters are excluded from masking.
 
 ## 2-tier workers, auto-escalation, and shipping
 
-1. **Tier 1 (Flash):** Queued Linear `Todo` tasks default to
-   OpenCode Go (`opencode-go/deepseek-v4.1-flash#max`) in a fresh Git worktree
+1. **Tier 1 (Coding):** Queued Linear `Todo` tasks default to the configured
+   Tier-1 worker model (`gemini-4-hydrogen-medium` via `agy`, switchable in
+   **Config → Worker Models** to any Antigravity model or OpenCode Go
+   `opencode-go/deepseek-v4.1-flash#max`) in a fresh Git worktree
    reset to `origin/main`. Both worker tiers have 30 minutes by default,
    45 minutes for 3-point issues, and 60 minutes for issues estimated at
-   5 points or more. Workers receive
+   5 points or more. OpenCode workers receive
    Context7 (`https://mcp.context7.com/mcp`) and Exa (`https://mcp.exa.ai/mcp`)
    remote MCP servers via `OPENCODE_CONFIG_CONTENT`, while built-in `websearch`,
    `git push`, `gh pr create`, and subagents are denied. Worker environments
@@ -403,15 +411,16 @@ shorter than four characters are excluded from masking.
    internal Symphony bridge token variables. Targeted verification in
    `runs/<id>/checks.sh` is optional (run when present; omitted cleanly when no
    local checks apply).
-2. **Tier 2 (Hydrogen):** An explicit Tier-2 assignment starts Hydrogen
-   directly. If Flash reports `check_failed`, `worker_error`, or `blocked`,
+2. **Tier 2 (Debugging & Escalation):** An explicit Tier-2 assignment starts the
+   configured Tier-2 worker (`gemini-4-neon-medium` by default) directly. If Tier 1
+   reports `check_failed`, `worker_error`, or `blocked`,
    Symphony resets the worktree to `origin/main` or the reviewed preview revision
    for feedback, builds a compact failure receipt (`git diff --stat`
    + redacted `worker.log` tail + trigger), and runs one fresh headless
-   `agy --model gemini-4-hydrogen-high` worker with secrets stripped. A Flash
+   Tier-2 worker with secrets stripped. A Tier-1
    timeout parks the task and sends the coordinator its failure receipt and
    saved WIP details. An explicit retry on either tier can resume saved WIP
-   with updated instructions. A Flash retry that escalates uses the same
+   with updated instructions. A Tier-1 retry that escalates uses the same
    clean reset. Two quota checks apply to automatic escalation.
    - If Antigravity is signed out, has an active usage error, or a current 5-hour
      or weekly quota window has at most 20% remaining, auto-escalation is skipped

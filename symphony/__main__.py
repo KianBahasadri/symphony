@@ -25,15 +25,16 @@ import time
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
-from .antigravity import Antigravity, KUBECTL_BRIDGE_SECONDS, TOOL_SPECS, is_usage_error
+from .antigravity import Antigravity, DEFAULT_MODELS, KUBECTL_BRIDGE_SECONDS, TOOL_SPECS, is_usage_error
 from .execution import card_stage, execution_payload, history_summary
 from .intake import SESSION_ID_RE as INTAKE_SESSION_ID_RE, IntakeService, http_shortcuts_export
 from .issue_details import coordinator_markdown, issue_details, markdown, open_asset, read_repo_file
 from .metrics import render_metrics
 from .preview import TASK_ID_RE, byte_range, open_video
 from .runner import (
-    BusyError, DISPATCH_TIER_PREFIX, LAST_STOP_OUTCOME_KEY, PREVIEW_CLOSE_PHASES, Runner, STOPPED_PHASES,
-    open_blockers, rules_state, shared_agents,
+    BusyError, DISPATCH_TIER_PREFIX, LAST_STOP_OUTCOME_KEY, OPENCODE_WORKER_MODELS,
+    PREVIEW_CLOSE_PHASES, Runner, STOPPED_PHASES, TIER1_MODEL_SETTING, TIER2_MODEL_SETTING,
+    is_opencode_model, open_blockers, rules_state, shared_agents,
 )
 from .services import (
     CLOSED_STATES, ISSUE_ID, CreatedIssueError, Linear, estimate_scale, has_preview_label, proposed_plan, with_plan,
@@ -65,6 +66,7 @@ SYNTAX_THEMES = {"neutral", "github", "nord"}
 CONFIG_ACTION_FIELDS = {
     "set_opencode_key": {"action", "apiKey"},
     "clear_opencode_key": {"action"},
+    "set_worker_models": {"action", "tier1", "tier2"},
     "antigravity_login": {"action"},
     "antigravity_complete_login": {"action", "code"},
     "antigravity_cancel_login": {"action"},
@@ -1194,12 +1196,32 @@ class Symphony:
             "syntaxTheme": syntax_theme if syntax_theme in SYNTAX_THEMES else "neutral",
         }
 
+    def worker_models_state(self):
+        options = []
+        seen = set()
+        for model_id, label in (self.coordinator.models or DEFAULT_MODELS).items():
+            options.append({"id": model_id, "label": f"{label} (Antigravity)", "provider": "antigravity"})
+            seen.add(model_id)
+        for model_id, label in OPENCODE_WORKER_MODELS.items():
+            if model_id not in seen:
+                options.append({"id": model_id, "label": label, "provider": "opencode"})
+                seen.add(model_id)
+        tier1 = self.runner.tier_model("tier1")
+        tier2 = self.runner.tier_model("tier2")
+        for current in (tier1, tier2):
+            if current and current not in seen:
+                provider = "opencode" if is_opencode_model(current) else "antigravity"
+                options.append({"id": current, "label": current, "provider": provider})
+                seen.add(current)
+        return {"tier1": tier1, "tier2": tier2, "options": options}
+
     async def config_state(self):
         login = self.active_login()
         active_id = self.coordinator.active_account
         return {
             "control": self.control_state(),
             "appearance": self.appearance_state(),
+            "workerModels": self.worker_models_state(),
             "autoUpdate": self.runner.auto_update_enabled(),
             "coordinatorSecrets": sorted(self.coordinator.coordinator_secrets),
             "customMcpServers": self.coordinator.custom_mcp_servers,
@@ -1230,6 +1252,15 @@ class Symphony:
             if set(body) != {"action", "servers"}:
                 raise ValueError("Expected a custom MCP server object.")
             self.coordinator.save_custom_servers(body["servers"])
+        elif action == "set_worker_models":
+            tier1 = body["tier1"]
+            tier2 = body["tier2"]
+            allowed_ids = {item["id"] for item in self.worker_models_state()["options"]}
+            if (not isinstance(tier1, str) or not isinstance(tier2, str)
+                    or tier1 not in allowed_ids or tier2 not in allowed_ids):
+                raise ValueError("Choose supported models for Tier 1 and Tier 2 workers.")
+            self.runner.save_settings({TIER1_MODEL_SETTING: tier1, TIER2_MODEL_SETTING: tier2})
+            self.runner.wake.set()
         elif action == "set_opencode_key":
             await self.runner.set_opencode_go_key(body["apiKey"])
             self.runner.wake.set()
@@ -1242,6 +1273,7 @@ class Symphony:
             async with asyncio.timeout(50), self.auth_config_lock:
                 await self.coordinator.complete_login(body["code"])
                 self.login = None
+            self.runner.wake.set()
         elif action == "antigravity_cancel_login":
             async with asyncio.timeout(50), self.auth_config_lock:
                 await self.coordinator.cancel_login()
@@ -1253,6 +1285,7 @@ class Symphony:
         elif action == "antigravity_select_account":
             async with asyncio.timeout(5), self.auth_config_lock:
                 self.coordinator.select_account(body["accountId"])
+            self.runner.wake.set()
         elif action == "antigravity_rename_account":
             async with asyncio.timeout(5), self.auth_config_lock:
                 self.coordinator.rename_account(body["accountId"], body["name"])

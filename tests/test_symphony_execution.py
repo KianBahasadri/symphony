@@ -303,6 +303,7 @@ class RunnerExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.root = Path(self.temp.name)
         self.linear = FakeLinear()
         self.runner = Runner(self.root, self.linear)
+        self.runner.save_setting("worker_tier1_model", "opencode-go/deepseek-v4.1-flash#max")
         auth = self.runner.opencode_auth_path()
         auth.parent.mkdir(parents=True, exist_ok=True)
         auth.write_text(json.dumps({"opencode-go": {"type": "api", "key": "fixture-opencode-key"}}))

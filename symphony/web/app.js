@@ -38,6 +38,9 @@ const configAppearanceTimestamps = byId("config-appearance-timestamps");
 const configAppearanceTheme = byId("config-appearance-theme");
 const configAppearanceSyntaxTheme = byId("config-appearance-syntax-theme");
 const configAppearanceFeedback = byId("config-appearance-feedback");
+const configWorkerTier1 = byId("config-worker-tier1");
+const configWorkerTier2 = byId("config-worker-tier2");
+const configWorkerModelsFeedback = byId("config-worker-models-feedback");
 const configAutoUpdate = byId("config-auto-update");
 const hardStopDialog = byId("hard-stop-dialog");
 const hardStopWorkList = byId("hard-stop-work-list");
@@ -785,6 +788,29 @@ function renderConfigSkills(data) {
   }));
 }
 
+function renderWorkerModelsConfig(workerModels) {
+  if (!configWorkerTier1 || !configWorkerTier2) return;
+  if (!workerModels) {
+    configWorkerTier1.disabled = true;
+    configWorkerTier2.disabled = true;
+    return;
+  }
+  const options = Array.isArray(workerModels.options) ? workerModels.options : [];
+  for (const [select, current] of [
+    [configWorkerTier1, workerModels.tier1 || ""],
+    [configWorkerTier2, workerModels.tier2 || ""],
+  ]) {
+    select.replaceChildren(...options.map((item) => {
+      const option = element("option", item.label || item.id);
+      option.value = item.id;
+      option.selected = item.id === current;
+      return option;
+    }));
+    if (current) select.value = current;
+    select.disabled = configPending || !options.length;
+  }
+}
+
 function renderOpenCodeConfig(openCode) {
   if (!openCode) {
     setFeedback(configOpenCodeStatus, "Loading OpenCode Go status…");
@@ -926,6 +952,7 @@ function renderConfigProviders() {
   if (configAppearanceTimestamps) configAppearanceTimestamps.disabled = configPending;
   if (configAppearanceTheme) configAppearanceTheme.disabled = configPending;
   if (configAppearanceSyntaxTheme) configAppearanceSyntaxTheme.disabled = configPending;
+  renderWorkerModelsConfig(data?.workerModels || null);
   if (configAutoUpdate) {
     configAutoUpdate.checked = data?.autoUpdate !== false;
     configAutoUpdate.disabled = !data || configPending;
@@ -4472,9 +4499,9 @@ repos.addEventListener("keydown", (event) => {
   tabs[index].focus({preventScroll: true});
 });
 const commands = [
-  ["/run ", "Create a Linear Todo issue and queue a Flash worker"],
+  ["/run ", "Create a Linear Todo issue and queue a Tier-1 worker"],
   ["/preview ", "Create a Linear Todo issue with Preview walkthrough"],
-  ["/stats", "Show Flash vs. Hydrogen escalation stats"],
+  ["/stats", "Show Tier-1 vs. Tier-2 escalation stats"],
   ["/model ", "Choose the Antigravity model"],
   ["/new", "Start a fresh session for this repository"],
   ["/compact", "Compact the conversation context"],
@@ -5202,6 +5229,16 @@ configAppearanceTheme?.addEventListener("change", () => {
 configAppearanceSyntaxTheme?.addEventListener("change", () => {
   saveAppearanceChange({syntaxTheme: configAppearanceSyntaxTheme.value});
 });
+for (const select of [configWorkerTier1, configWorkerTier2]) {
+  select?.addEventListener("change", () => {
+    if (!configWorkerTier1?.value || !configWorkerTier2?.value) return;
+    mutateConfig(
+      {action: "set_worker_models", tier1: configWorkerTier1.value, tier2: configWorkerTier2.value},
+      configWorkerModelsFeedback,
+      "Worker models saved.",
+    );
+  });
+}
 configAutoUpdate?.addEventListener("change", () => {
   mutateConfig({action: "set_auto_update", autoUpdate: configAutoUpdate.checked},
     byId("config-updates-feedback"), "Update setting saved.");

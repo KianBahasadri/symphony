@@ -300,6 +300,21 @@
         </div>
         <p id="config-appearance-feedback" class="config-feedback muted" role="status"></p>
       </section>
+      <section class="config-section config-worker-models" aria-labelledby="config-worker-models-heading">
+        <h2 id="config-worker-models-heading">Worker Models</h2>
+        <p class="muted config-note">Tier 1 handles routine coding; Tier 2 handles escalation and difficult debugging. Decision-making stays with the coordinator.</p>
+        <div class="config-appearance-grid">
+          <label class="config-controls" for="config-worker-tier1">
+            <span>Tier 1 (Coding)</span>
+            <select id="config-worker-tier1" aria-label="Tier 1 worker model" disabled></select>
+          </label>
+          <label class="config-controls" for="config-worker-tier2">
+            <span>Tier 2 (Debugging &amp; Escalation)</span>
+            <select id="config-worker-tier2" aria-label="Tier 2 worker model" disabled></select>
+          </label>
+        </div>
+        <p id="config-worker-models-feedback" class="config-feedback muted" role="status"></p>
+      </section>
       <section class="config-section" aria-labelledby="config-updates-heading">
         <h2 id="config-updates-heading">Updates</h2>
         <label class="config-toggle-row" for="config-auto-update">
