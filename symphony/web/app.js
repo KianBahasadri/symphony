@@ -4593,9 +4593,9 @@ repos.addEventListener("keydown", (event) => {
   tabs[index].focus({preventScroll: true});
 });
 const commands = [
-  ["/run ", "Create a Linear Todo issue and queue a Tier-1 worker"],
+  ["/run ", "Create a Linear Todo issue and queue a Tier 1 worker"],
   ["/preview ", "Create a Linear Todo issue with Preview walkthrough"],
-  ["/stats", "Show Tier-1 vs. Tier-2 escalation stats"],
+  ["/stats", "Show Tier 1 vs. Tier 2 escalation stats"],
   ["/model ", "Choose the Antigravity model"],
   ["/new", "Start a fresh session for this repository"],
   ["/compact", "Compact the conversation context"],
@@ -5357,7 +5357,7 @@ for (const el of [
   el?.addEventListener("change", saveGardenerSettings);
 }
 configGardenerRun?.addEventListener("click", () => {
-  mutateConfig({action: "gardener_run_now"}, configGardenerFeedback, "Triggered Neon triage check.");
+  mutateConfig({action: "gardener_run_now"}, configGardenerFeedback, "Triggered Backlog triage in coordinator chat.");
 });
 configGardenerReplies?.addEventListener("click", () => {
   mutateConfig({action: "gardener_poll_replies"}, configGardenerFeedback, "Checking Gmail replies…");

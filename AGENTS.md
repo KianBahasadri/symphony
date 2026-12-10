@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Symphony is an autonomous Linear coding orchestrator with a per-repository Antigravity coordinator, 2-tier Flash-to-Hydrogen worker pipeline, web UI, webhooks, and Tailscale voice intake.
+Symphony is an autonomous Linear coding orchestrator with a per-repository Antigravity coordinator, configurable 2-tier (Tier 1 / Tier 2) worker pipeline, web UI, webhooks, and Tailscale voice intake.
 
 ## Rules
 

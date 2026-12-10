@@ -787,6 +787,10 @@ class Symphony:
             return await self.coordinator.request_kubectl(args, turn_id)
         if name == "create_issue":
             return await self.create_issue(args)
+        if name == "gardener_decide":
+            return await self.gardener.handle_decide_tool(args)
+        if name == "gardener_reply":
+            return await self.gardener.handle_reply_tool(args)
         keys = set(TOOL_SPECS[name][1])
         required = keys - {"batch_issues", "dispatch_target", "preview", "tier", "direction"}
         if (not isinstance(args, dict) or not required <= set(args) <= keys
@@ -902,7 +906,7 @@ class Symphony:
                 raise BusyError(f"{issue_id} is no longer paused in Todo.")
             self.runner.set_plan_hold(issue_id, False)
             self.request_issue_refresh()
-            self.runner.chat("system", f"Resumed {issue_id} for automatic Flash dispatch.", repo=repo)
+            self.runner.chat("system", f"Resumed {issue_id} for automatic Tier 1 dispatch.", repo=repo)
             return {"resumed": issue_id}
         if state["type"] != "backlog":
             raise BusyError(f"{issue_id} is already {state['name']}.")
@@ -954,9 +958,9 @@ class Symphony:
             return {"approved": issue_id, "repo": repo, "paused": True}
         self.runner.set_plan_hold(issue_id, False)
         if target == "tier2":
-            self.runner.chat("system", f"Moved {issue_id} to Todo for Tier-2 dispatch.", repo=repo)
+            self.runner.chat("system", f"Moved {issue_id} to Todo for Tier 2 dispatch.", repo=repo)
             return {"approved": issue_id, "repo": repo, "dispatchTarget": target}
-        self.runner.chat("system", f"Moved {issue_id} to Todo for automatic Flash dispatch.", repo=repo)
+        self.runner.chat("system", f"Moved {issue_id} to Todo for automatic Tier 1 dispatch.", repo=repo)
         return {"approved": issue_id, "repo": repo}
 
     async def _apply_issue_state(self, issue_id, *, state_id=None, state_name=None):

@@ -1,9 +1,8 @@
-"""Tests for the Neon Idle Backlog Gardener and Gmail reply loop."""
+"""Tests for the visible coordinator Idle Backlog Gardener and Gmail reply loop."""
 
 import asyncio
 import base64
 from datetime import datetime, timedelta, timezone
-import json
 import os
 from pathlib import Path
 from stat import S_IMODE
@@ -13,7 +12,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from symphony.__main__ import Symphony
-from symphony.antigravity import DEFAULT_CHAT_MODEL
+from symphony.antigravity import DEFAULT_CHAT_MODEL, TOOLS
 from symphony.execution import redact
 from symphony.gardener import (
     GmailClient,
@@ -180,9 +179,7 @@ class GmailClientTests(unittest.IsolatedAsyncioTestCase):
                             "labelIds": ["INBOX"],
                             "payload": {
                                 "mimeType": "text/plain",
-                                "headers": [
-                                    {"name": "From", "value": "kian@example.test"},
-                                ],
+                                "headers": [{"name": "From", "value": "kian@example.test"}],
                                 "body": {"data": _b64url("Go ahead and deploy!")},
                             },
                         },
@@ -270,31 +267,46 @@ class BacklogGardenerTests(unittest.IsolatedAsyncioTestCase):
             "issues": issues,
         }]
 
-    async def test_auto_fixes_clear_small_bug_via_neon_and_moves_to_todo(self):
+    async def test_visible_coordinator_turn_auto_fixes_clear_small_bug_in_chat_pane(self):
+        tool_names = {t["name"] for t in TOOLS}
+        self.assertIn("gardener_decide", tool_names)
+        self.assertIn("gardener_reply", tool_names)
+
         bug = self.linear.add_issue(
             "KIAN-201", title="Fix off-by-one crash in parser",
             description="Line 12 slices len-1 instead of len.",
             labels=("Bug",), estimate=1, age_days=0.2,
         )
         self._set_snapshot([bug])
-        neon_reply = json.dumps({
-            "decision": "auto_fix",
-            "summary": "Clear off-by-one in parser.py:12.",
-            "reason": "Localized bug with clear fix and unit test.",
-            "plan": "Fix the slice bound in `parser.py` and add a regression test.",
-            "preview": False,
-        })
-        with patch.object(self.app.coordinator, "run_neon_decision", AsyncMock(return_value=neon_reply)) as neon:
+        seen_busy = []
+
+        async def fake_respond(repo, prompt, issues=()):
+            seen_busy.append((repo, repo in self.app.busy_repos, issues, self.app.gardener.active))
+            self.assertIn("KIAN-201", prompt)
+            tool_out = await self.app.tool("gardener_decide", {
+                "issue_id": "KIAN-201",
+                "decision": "auto_fix",
+                "summary": "Clear off-by-one in parser.py:12.",
+                "plan": "Fix the slice bound in `parser.py` and add a regression test.",
+                "preview": False,
+            })
+            self.assertIn("Tier 1", tool_out)
+            self.runner.chat("assistant", "Checked `parser.py` and queued KIAN-201 for Tier 1.", repo=repo)
+            return "completed"
+
+        with patch.object(self.app, "respond", side_effect=fake_respond):
             result = await self.app.gardener.run_triage_once(manual=False)
+
         self.assertEqual(result, {"status": "dispatched", "issue": "KIAN-201", "kind": "auto_fix"})
-        neon.assert_awaited_once()
+        self.assertEqual(seen_busy, [(REPO, True, ("KIAN-201",), True)])
+        self.assertNotIn(REPO, self.app.busy_repos)
         self.assertEqual(self.linear.state_changes, [("KIAN-201", "Todo", "unstarted", None)])
         self.assertIn("## Proposed Plan", self.linear.issues["KIAN-201"]["description"])
-        self.assertEqual(self.app.gardener.gmail.sent, [])
-        chat = self.runner.rows("SELECT text FROM chat WHERE repo=?", (REPO,))
-        self.assertTrue(any("auto-dispatched bug KIAN-201" in r["text"] for r in chat))
+        chat = [r["text"] for r in self.runner.rows("SELECT text FROM chat WHERE repo=? ORDER BY id ASC", (REPO,))]
+        self.assertTrue(any("notifying coordinator to triage KIAN-201" in msg for msg in chat))
+        self.assertTrue(any("queued KIAN-201 for Tier 1" in msg for msg in chat))
 
-    async def test_server_guardrail_blocks_autofix_on_non_bug_or_large_or_sensitive_issue(self):
+    async def test_server_guardrail_rejects_autofix_on_non_bug_or_large_or_sensitive_issue(self):
         feature = self.linear.add_issue(
             "KIAN-202", title="Add dark mode", description="Add dark mode.",
             labels=("Feature",), estimate=2, age_days=1.0,
@@ -307,45 +319,57 @@ class BacklogGardenerTests(unittest.IsolatedAsyncioTestCase):
             "KIAN-204", title="Fix Stripe billing webhook", description="Billing bug.",
             labels=("Bug",), estimate=1, age_days=1.0,
         )
-        bad_verdict = json.dumps({
-            "decision": "auto_fix", "summary": "Trying autofix", "reason": "Looks easy", "plan": "Edit files.",
-        })
         for issue in (feature, big_bug, billing_bug):
             self._set_snapshot([issue])
-            with patch.object(self.app.coordinator, "run_neon_decision", AsyncMock(return_value=bad_verdict)):
+
+            async def try_autofix(repo, _prompt, _issues=()):
+                with self.assertRaisesRegex(ValueError, "auto_fix is not allowed"):
+                    await self.app.tool("gardener_decide", {
+                        "issue_id": issue["identifier"],
+                        "decision": "auto_fix",
+                        "summary": "Trying autofix",
+                        "plan": "Edit files.",
+                    })
+                return "completed"
+
+            with patch.object(self.app, "respond", side_effect=try_autofix):
                 result = await self.app.gardener.run_triage_once(manual=False)
             self.assertEqual(result["status"], "skipped", issue["identifier"])
             self.assertEqual(self.linear.state_changes, [])
 
-    async def test_one_question_email_and_approve_reply_queues_todo(self):
+    async def test_one_question_email_and_visible_reply_turn_queues_todo(self):
         issue = self.linear.add_issue(
             "KIAN-210", title="Add CSV export", description="Export table rows as CSV.",
             labels=("Feature",), estimate=2, age_days=0.5,
         )
         self._set_snapshot([issue])
-        q_verdict = json.dumps({
-            "decision": "ask_question",
-            "summary": "CSV export is clear except delimiter/timezone format.",
-            "context": "Checked export.py; all timestamps are stored in UTC.",
-            "question": "Should exported timestamps stay in UTC or use America/New_York?",
-            "recommended_answer": "America/New_York (matching the UI)",
-            "plan": "Add CSV export in `export.py` using America/New_York timestamps.",
-        })
-        with patch.object(self.app.coordinator, "run_neon_decision", AsyncMock(return_value=q_verdict)):
+
+        async def ask_question(repo, _prompt, _issues=()):
+            await self.app.tool("gardener_decide", {
+                "issue_id": "KIAN-210",
+                "decision": "ask_question",
+                "summary": "CSV export is clear except timezone.",
+                "context": "Checked export.py; all timestamps are stored in UTC.",
+                "question": "Should exported timestamps stay in UTC or use America/New_York?",
+                "recommended_answer": "America/New_York (matching the UI)",
+                "plan": "Add CSV export in `export.py` using America/New_York timestamps.",
+            })
+            return "completed"
+
+        with patch.object(self.app, "respond", side_effect=ask_question):
             result = await self.app.gardener.run_triage_once(manual=False)
         self.assertEqual(result["status"], "emailed")
         self.assertEqual(result["kind"], "question")
-        self.assertEqual(len(self.app.gardener.gmail.sent), 1)
         sent = self.app.gardener.gmail.sent[0]
         self.assertIn("Quick question", sent["subject"])
         self.assertIn("America/New_York", sent["body"])
 
-        # While awaiting a reply in this repo, gardener will not email about a second Backlog issue.
+        # While awaiting a reply in this repo, gardener does not start another triage in the same repo.
         second = self.linear.add_issue("KIAN-211", title="Second issue", labels=("Feature",), age_days=5.0)
         self._set_snapshot([issue, second])
         self.assertEqual((await self.app.gardener.run_triage_once(manual=False))["status"], "idle")
 
-        # User replies approving the recommended option.
+        # User replies by email -> visible coordinator turn reads reply and approves via gardener_reply.
         self.app.gardener.gmail.replies[sent["threadId"]] = {
             "messageId": "msg-kian-1",
             "rfcMessageId": "<kian-1@mail.gmail.com>",
@@ -353,72 +377,111 @@ class BacklogGardenerTests(unittest.IsolatedAsyncioTestCase):
             "from": "kian@example.test",
             "body": "Yeah America/New_York sounds good, go ahead!",
         }
-        approve_json = json.dumps({
-            "action": "approve",
-            "plan": "Add CSV export in `export.py` formatting timestamps in `America/New_York`.",
-            "preview": False,
-            "reply_message": "On it — queued KIAN-210 in Todo with America/New_York timestamps.",
-        })
-        with patch.object(self.app.coordinator, "run_neon_decision", AsyncMock(return_value=approve_json)):
+
+        async def handle_approve(repo, prompt, _issues=()):
+            self.assertIn("America/New_York sounds good", prompt)
+            await self.app.tool("gardener_reply", {
+                "issue_id": "KIAN-210",
+                "action": "approve",
+                "plan": "Add CSV export in `export.py` formatting timestamps in `America/New_York`.",
+                "preview": False,
+                "reply_message": "On it — queued KIAN-210 in Todo with America/New_York timestamps.",
+            })
+            return "completed"
+
+        with patch.object(self.app, "respond", side_effect=handle_approve):
             poll_res = await self.app.gardener.poll_replies_once()
         self.assertEqual(poll_res, {"status": "ok", "processed": 1})
         self.assertEqual(self.linear.state_changes, [("KIAN-210", "Todo", "unstarted", None)])
         self.assertIn("America/New_York", self.linear.issues["KIAN-210"]["description"])
-        self.assertEqual(len(self.app.gardener.gmail.sent), 2)
+        chat = [r["text"] for r in self.runner.rows("SELECT text FROM chat WHERE repo=?", (REPO,))]
+        self.assertTrue(any("Email reply received for KIAN-210" in msg for msg in chat))
         self.assertIn("On it", self.app.gardener.gmail.sent[1]["body"])
 
     async def test_vague_issue_waits_stale_days_then_emails_plan_and_handles_revise_and_decline(self):
         young = self.linear.add_issue("KIAN-220", title="Improve search", description="Make search better", age_days=1.0)
         self._set_snapshot([young])
-        plan_verdict = json.dumps({
-            "decision": "propose_plan",
-            "summary": "Search is underspecified.",
-            "context": "Current search uses substring match in app.js.",
-            "plan": "Add fuzzy token ranking in `search.py`.",
-        })
-        with patch.object(self.app.coordinator, "run_neon_decision", AsyncMock(return_value=plan_verdict)):
+
+        async def try_young_plan(repo, _prompt, _issues=()):
+            with self.assertRaisesRegex(ValueError, "waits until KIAN-220"):
+                await self.app.tool("gardener_decide", {
+                    "issue_id": "KIAN-220",
+                    "decision": "propose_plan",
+                    "summary": "Underspecified",
+                    "plan": "Add fuzzy search.",
+                })
+            await self.app.tool("gardener_decide", {
+                "issue_id": "KIAN-220",
+                "decision": "skip",
+                "summary": "Waiting for stale window.",
+            })
+            return "completed"
+
+        with patch.object(self.app, "respond", side_effect=try_young_plan):
             res_young = await self.app.gardener.run_triage_once(manual=False)
-        # Too young (< 3 days) -> skipped with eligible_after set in the future.
         self.assertEqual(res_young["status"], "skipped")
         row = self.runner.rows("SELECT * FROM backlog_triage WHERE issue='KIAN-220'")[0]
         self.assertGreater(row["eligible_after"], time.time())
 
-        # Age the issue past staleDays and expire eligible_after -> now emails the plan.
+        # Age past staleDays -> emails plan.
         stale = self.linear.add_issue("KIAN-220", title="Improve search", description="Make search better", age_days=4.5)
         self._set_snapshot([stale])
         with self.runner.db:
             self.runner.db.execute("UPDATE backlog_triage SET eligible_after=0 WHERE issue='KIAN-220'")
-        with patch.object(self.app.coordinator, "run_neon_decision", AsyncMock(return_value=plan_verdict)):
+
+        async def send_stale_plan(repo, _prompt, _issues=()):
+            await self.app.tool("gardener_decide", {
+                "issue_id": "KIAN-220",
+                "decision": "propose_plan",
+                "summary": "Search is underspecified.",
+                "context": "Current search uses substring match.",
+                "plan": "Add fuzzy token ranking in `search.py`.",
+            })
+            return "completed"
+
+        with patch.object(self.app, "respond", side_effect=send_stale_plan):
             res_stale = await self.app.gardener.run_triage_once(manual=False)
         self.assertEqual(res_stale["status"], "emailed")
         self.assertEqual(res_stale["kind"], "plan")
         tid = res_stale["threadId"]
 
-        # First reply asks for a revision -> replies on thread and keeps awaiting_reply.
+        # First reply asks for a revision.
         self.app.gardener.gmail.replies[tid] = {
             "messageId": "msg-rev-1", "rfcMessageId": "<rev-1@gmail>",
             "subject": "Re: plan", "from": "kian@example.test", "body": "Only match titles, not bodies.",
         }
-        revise_json = json.dumps({
-            "action": "revise",
-            "plan": "Add fuzzy token ranking on titles only in `search.py`.",
-            "reply_message": "Updated the plan to match titles only. Reply 'go ahead' to queue it.",
-        })
-        with patch.object(self.app.coordinator, "run_neon_decision", AsyncMock(return_value=revise_json)):
+
+        async def handle_revise(repo, _prompt, _issues=()):
+            await self.app.tool("gardener_reply", {
+                "issue_id": "KIAN-220",
+                "action": "revise",
+                "plan": "Add fuzzy token ranking on titles only in `search.py`.",
+                "reply_message": "Updated to match titles only. Reply 'go ahead' to queue it.",
+            })
+            return "completed"
+
+        with patch.object(self.app, "respond", side_effect=handle_revise):
             await self.app.gardener.poll_replies_once()
         row = self.runner.rows("SELECT * FROM backlog_triage WHERE issue='KIAN-220'")[0]
         self.assertEqual(row["state"], "awaiting_reply")
         self.assertIn("titles only", row["draft_plan"])
 
-        # Second reply declines and asks to drop it -> cancels in Linear.
+        # Second reply declines and cancels.
         self.app.gardener.gmail.replies[tid] = {
             "messageId": "msg-dec-2", "rfcMessageId": "<dec-2@gmail>",
             "subject": "Re: plan", "from": "kian@example.test", "body": "Actually cancel this issue.",
         }
-        decline_json = json.dumps({
-            "action": "decline", "cancel_issue": True, "reply_message": "Canceled KIAN-220.",
-        })
-        with patch.object(self.app.coordinator, "run_neon_decision", AsyncMock(return_value=decline_json)):
+
+        async def handle_decline(repo, _prompt, _issues=()):
+            await self.app.tool("gardener_reply", {
+                "issue_id": "KIAN-220",
+                "action": "decline",
+                "cancel_issue": True,
+                "reply_message": "Canceled KIAN-220.",
+            })
+            return "completed"
+
+        with patch.object(self.app, "respond", side_effect=handle_decline):
             await self.app.gardener.poll_replies_once()
         self.assertEqual(self.linear.state_changes[-1], ("KIAN-220", "Canceled", "canceled", None))
         self.assertEqual(self.runner.rows("SELECT state FROM backlog_triage WHERE issue='KIAN-220'")[0]["state"], "declined")
@@ -433,24 +496,16 @@ class BacklogGardenerTests(unittest.IsolatedAsyncioTestCase):
         self._set_snapshot([ready], paused=True)
         self.assertEqual((await self.app.gardener.run_triage_once(manual=False))["status"], "idle")
 
-        # Non-paused but active in last 5 minutes -> skipped until idleMinutes pass.
         self._set_snapshot([ready], paused=False)
         self.runner.record_coordinator_turn(
             REPO, DEFAULT_CHAT_MODEL, started=time.time() - 60, ended=time.time() - 50, status="completed",
         )
         self.assertEqual((await self.app.gardener.run_triage_once(manual=False))["status"], "idle")
 
-        # While active triage runs, Symphony.idle() returns False for symphony-updater.
         self.assertTrue(await self.app.idle())
         self.app.gardener.active = True
         self.assertFalse(await self.app.idle())
         self.app.gardener.active = False
-
-        # Neon is always selected for triage even if interactive chat is set to another model family.
-        self.runner.save_setting("model", "gemini-4-hydrogen-low")
-        self.assertEqual(self.app.coordinator.neon_model(), DEFAULT_CHAT_MODEL)
-        self.runner.save_setting("model", "gemini-4-neon-xhigh")
-        self.assertEqual(self.app.coordinator.neon_model(), "gemini-4-neon-xhigh")
 
     async def test_config_actions_validate_and_persist_gardener_and_gmail(self):
         with self.assertRaisesRegex(ValueError, "staleDays"):
@@ -470,45 +525,6 @@ class BacklogGardenerTests(unittest.IsolatedAsyncioTestCase):
 
         cleared = await self.app.update_config({"action": "clear_gmail_credentials"})
         self.assertFalse(cleared["gmail"]["configured"])
-
-    async def test_run_neon_decision_strips_secrets_uses_neon_and_records_gardener_usage(self):
-        fake_bin = self.root / "bin"
-        fake_bin.mkdir()
-        log_file = self.root / "neon-call.json"
-        agy_script = fake_bin / "agy"
-        agy_script.write_text(
-            "#!/usr/bin/env python3\n"
-            "import json, os, sys\n"
-            f"open({str(log_file)!r}, 'w').write(json.dumps({{"
-            "'args': sys.argv, "
-            "'github': 'GITHUB_TOKEN' in os.environ, "
-            "'linear': 'LINEAR_API_KEY' in os.environ, "
-            "'internal': 'SYMPHONY_INTERNAL_TOKEN' in os.environ"
-            "}))\n"
-            "print(json.dumps({'event': 'result', 'result': {"
-            "'status': 'SUCCESS', 'response': json.dumps({'decision': 'skip', 'reason': 'ok'}), "
-            "'usage': {'input_tokens': 200, 'output_tokens': 40, 'total_tokens': 240}"
-            "}}), flush=True)\n"
-        )
-        agy_script.chmod(0o755)
-        token_path = self.home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
-        token_path.parent.mkdir(parents=True, exist_ok=True)
-        token_path.write_text(json.dumps({"token": {"access_token": "a", "refresh_token": "r"}, "email": "k@e.test"}))
-        token_path.chmod(0o600)
-        self.app.coordinator.agy_bin = str(agy_script)
-        self.app.coordinator.account = True
-        with patch.dict(os.environ, {"GITHUB_TOKEN": "gh-sec", "LINEAR_API_KEY": "lin-sec"}):
-            reply = await self.app.coordinator.run_neon_decision(
-                REPO, "Triage this issue", self.repo_path, timeout=15, reserve=0,
-            )
-        self.assertEqual(json.loads(reply), {"decision": "skip", "reason": "ok"})
-        call = json.loads(log_file.read_text())
-        self.assertEqual(call["args"][call["args"].index("--model") + 1], DEFAULT_CHAT_MODEL)
-        self.assertFalse(call["github"])
-        self.assertFalse(call["linear"])
-        self.assertFalse(call["internal"])
-        usage = self.runner.rows("SELECT source, model, total_tokens FROM token_usage WHERE source='gardener'")
-        self.assertEqual(usage, [{"source": "gardener", "model": DEFAULT_CHAT_MODEL, "total_tokens": 240}])
 
 
 if __name__ == "__main__":

@@ -251,7 +251,7 @@ def render_metrics(app):
            ORDER BY repo, trigger"""
     )
     _emit_family(lines, "symphony_worker_escalations_total", "counter",
-                 "Tasks auto-escalated from Tier-1 Flash to Tier-2 Antigravity by repository and trigger.",
+                 "Tasks auto-escalated from Tier 1 to Tier 2 by repository and trigger.",
                  [((("repo", row["repo"]), ("trigger", row["trigger"])), row["cnt"]) for row in escalation_rows])
 
     rate_limits = getattr(coordinator, "rate_limits", None) or {}

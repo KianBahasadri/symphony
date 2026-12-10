@@ -64,8 +64,8 @@ sequential (one active worker at a time) per repository, each in its own Git
 worktree with publication auto-rebase—through one unified Linear issue pipeline:
 
 1. **Linear `Todo` (zero-ceremony auto-queue):** Any unblocked Linear issue in
-   `Todo` is automatically queued (`sync_todo_issues`) and dispatched to a Flash
-   worker with `0` Antigravity tokens—no mandatory `## Proposed Plan`, no
+   `Todo` is automatically queued (`sync_todo_issues`) and dispatched to a Tier 1
+   worker—no mandatory `## Proposed Plan`, no
    two-step approval ceremony, and no coordinator audit turn on passing runs.
    Issues with any non-completed Linear `blockedBy` relation stay queued in
    `Todo` until all blockers (same-repo or cross-repo) reach `completed`. Moving
@@ -76,11 +76,11 @@ worktree with publication auto-rebase—through one unified Linear issue pipelin
    Ask the coordinator to discuss tradeoffs, verify files, or kick off immediate
    work; it calls `create_issue(..., state="Todo")` over MCP (passing
    `labels=["Preview"]` when a walkthrough is requested), which creates the
-   Linear issue and queues it onto the repository's Flash worker immediately.
+   Linear issue and queues it onto the repository's Tier 1 worker immediately.
 3. **Direct `/run <prompt>` and `/preview <prompt>` slash commands:** Instantly
    create a Linear `Todo` issue in the active project (Normal priority, lowest
    positive estimate on the team's scale; `/preview` also applies the `Preview`
-   label) and queue it on the Flash worker with `0` Antigravity tokens so every
+   label) and queue it on the Tier 1 worker so every
    task appears as a normal Queue card.
 
 For work that genuinely spans repositories or belongs in the Backlog, use
@@ -104,7 +104,7 @@ Planning in Backlog remains optional. A round arrow on an unstarted Backlog card
 asks the coordinator for a proposed plan in chat while preserving the composer
 draft. When `set_plan` saves a `## Proposed Plan` section, Symphony posts a
 proposal in chat with one **Accept plan for …** button. The coordinator's
-`dispatch_target` selects Tier 1 Flash, Tier 2 Hydrogen, or the coordinator.
+`dispatch_target` selects Tier 1, Tier 2, or the coordinator.
 Tier 1 is the default. Symphony repeats the controls for unapproved Backlog
 proposals from the current turn (clearing it once accepted, moved out of
 Backlog, or followed by a newer user turn), and shows the same controls inside
@@ -115,7 +115,7 @@ when the issue leaves Todo before dispatch. Coordinator assignments move to
 `In Progress` and queue an implementation turn in that repository's chat.
 Hover or focus the Tier 1 accept button in chat to open the same card shown in
 Backlog. The popup closes when chat scrolls or the issue details open.
-**Accept plan and pause** moves the issue to `Todo` and holds Flash dispatch
+**Accept plan and pause** moves the issue to `Todo` and holds Tier 1 dispatch
 across restarts. Use **Resume** on its queue card to release it, or move the
 issue out of `Todo` to clear the hold.
 
@@ -293,7 +293,7 @@ once quota recovers or the account changes.
 Each saved account runs in its own isolated Antigravity home directory sharing
 the conversation `brain/` store, MCP config, and bundled coordinator skills, so
 concurrent coordinators and escalations can run simultaneously across accounts
-without blocking each other. Tier-2 Hydrogen escalation workers instead use
+without blocking each other. Antigravity worker runs instead use
 separate `.symphony-worker-accounts/<account_id|default>` homes containing only
 the account's private OAuth token (`0600`), a worker-only shared `brain/` store,
 and the worker reference skills. OpenCode also uses a separate home.
@@ -340,15 +340,16 @@ coordinator turn:
   (default `gemini-4-neon-high`, synced with `/model`), while each worker tier accepts
   any available Antigravity (`agy`) model or configured OpenCode Go model, defaulting to
   `gemini-4-hydrogen-medium` for Tier 1 and `gemini-4-neon-medium` for Tier 2.
-- **Idle Backlog Gardener (Neon) & Gmail:** Optional background triaging
+- **Idle Backlog Gardener & Gmail:** Optional idle Backlog triaging
   (`symphony/gardener.py`, controlled in **Config → Idle Backlog Gardener** and
   **Config → Gmail**). When an enrolled, non-paused repository has no active worker,
   coordinator turn, or pending email thread for the configured idle window (default
-  20 minutes) and Gemini quota is above 30%, Symphony runs a read-only, secret-stripped
-  **Neon** coordinator-level decision pass (`run_neon_decision`, never Tier 1/2 workers)
-  on the highest-priority unblocked `Backlog` issue (skipping `Unsure`):
+  20 minutes) and coordinator quota is above 30%, Symphony notifies the repository's
+  coordinator visibly inside its chat pane (lighting up the chip indicator and
+  streaming live thinking/tool activity) to triage the highest-priority unblocked
+  `Backlog` issue (skipping `Unsure`) via `symphony.gardener_decide`:
   - Clear, small `Bug`-labeled issues (estimate `<= 2`, non-sensitive) auto-save
-    `## Proposed Plan` and move to `Todo` (capped by `dailyAutofixLimit`).
+    `## Proposed Plan` and move to `Todo` for Tier 1 (capped by `dailyAutofixLimit`).
   - Mostly clear issues with one blocking ambiguity email verified context, the single
     question, and a recommended default via the Gmail REST API (`gmail.googleapis.com`
     over HTTPS `443`, credentials stored privately at
@@ -356,9 +357,11 @@ coordinator turn:
   - Underspecified issues untouched for `staleDays` (default 3 days) email a drafted
     `## Proposed Plan`.
   - Authenticated Gmail replies (verified via Google's `SENT` label on the tracked
-    `threadId`, ignoring Symphony's own `X-Symphony-Gardener: outbound` messages) are
-    interpreted by Neon to approve (`## Proposed Plan` + `Todo`), revise in-thread, or
-    decline/cancel. Active triage pauses `GET /idle` so `symphony-updater` waits cleanly.
+    `threadId`, ignoring Symphony's own `X-Symphony-Gardener: outbound` messages) post
+    visibly into the repository's chat pane so the coordinator interprets them via
+    `symphony.gardener_reply` to approve (`## Proposed Plan` + `Todo`), revise
+    in-thread, or decline/cancel. Active triage pauses `GET /idle` so `symphony-updater`
+    waits cleanly.
 - **Appearance:** Persists **Chat timestamps** (showing message timestamps in
   the chat pane) and **Theme** (`system`, `light`, or `dark`) in SQLite
   `settings` via `POST /api/config` (`action: "set_appearance"`).
@@ -465,7 +468,7 @@ shorter than four characters are excluded from masking.
    Use `/retry <id>` to re-queue a parked task. Retried Linear issues can run
    while still `In Progress` in the same project, using the live title, plan,
    labels, and blockers. Use `/stats` to review recent
-   Flash pass rates, Hydrogen escalation triggers, and parked counts. Closing
+   Tier 1 pass rates, Tier 2 escalation triggers, and parked counts. Closing
    the Linear issue (`Done`, `Canceled`, or `Duplicate`) automatically clears
    its stopped task and repository alert badge without `/retry`.
 

@@ -1,4 +1,4 @@
-"""One SQLite ledger, sequential per-repo workers (unlimited across repos), and 2-tier Flash -> Antigravity auto-escalation."""
+"""One SQLite ledger, sequential per-repo workers (unlimited across repos), and 2-tier worker auto-escalation."""
 
 import asyncio
 from contextlib import contextmanager, suppress
@@ -43,20 +43,6 @@ TIER2_MODEL_SETTING = "worker_tier2_model"
 
 def is_opencode_model(model):
     return "/" in str(model or "")
-
-
-def short_model_label(model):
-    value = str(model or "").strip()
-    if value == OPENCODE_FLASH_MODEL:
-        return "DeepSeek Flash"
-    if value.startswith("opencode-go/"):
-        return value.removeprefix("opencode-go/").split("#", 1)[0]
-    parts = value.split("-")
-    if len(parts) >= 4 and parts[0] == "gemini":
-        family = parts[2].capitalize()
-        effort = parts[3].upper() if parts[3].lower() == "xhigh" else parts[3].capitalize()
-        return f"{family} ({effort})"
-    return value or "Worker"
 WORKER_CONFIG = {
     "permissions": [
         {"action": "shell", "resource": "git push *", "effect": "deny"},
@@ -354,11 +340,10 @@ def worker_timeout_seconds(estimate):
     return FLASH_TIMEOUT_SECONDS
 
 
-def escalation_prompt(row, artifacts, receipt, *, tier1_model=""):
+def escalation_prompt(row, artifacts, receipt):
     if not receipt:
         return worker_prompt(row, artifacts)
     base = "the existing preview branch" if row.get("preview_feedback") else "origin/main"
-    prior = tier1_model or WORKER_MODEL
     return f"""Implement {row['issue']} ({redact(row['title'])}) in this clean Git worktree reset to {base}.
 Read and follow the repository's AGENTS.md. Do not push, change Linear, or open a pull request.
 You are running inside a headless Linux container (non-root, no X11/Wayland display, no host desktop systemd): adapt desktop-only AGENTS.md steps to headless equivalents when available, skip host-only side effects (live GUI reloads, desktop notifications, host service restarts), and record any remaining local-desktop verification in {artifacts / 'notes.md'}.
@@ -369,7 +354,7 @@ If genuinely blocked by missing root/Debian-only system tooling or credentials o
 Task:
 {redact(row['plan'])}
 
-Prior Tier-1 ({prior}) failure receipt (worktree has been reset cleanly to {base}):
+Prior Tier 1 failure receipt (worktree has been reset cleanly to {base}):
 {redact(receipt)}
 {preview_direction(row, artifacts)}"""
 
@@ -1461,8 +1446,6 @@ class Runner:
                 triggers[r["trigger"]] = triggers.get(r["trigger"], 0) + 1
         trigger_text = ", ".join(f"{k}: {v}" for k, v in sorted(triggers.items()))
         total = len(rows)
-        t1_name = short_model_label(self.tier_model("tier1"))
-        t2_name = short_model_label(self.tier_model("tier2"))
         parts = [
             f"{tier1_pass} passed on Tier 1 ({int(100 * tier1_pass / total)}%)",
             f"{tier2_escalated} auto-escalated & passed on Tier 2 ({int(100 * tier2_escalated / total)}%)",
@@ -1470,9 +1453,7 @@ class Runner:
         if tier2_direct:
             parts.append(f"{tier2_direct} passed directly on Tier 2 ({int(100 * tier2_direct / total)}%)")
         parts.append(f"{parked} parked ({int(100 * parked / total)}%)")
-        lines = [
-            f"Last {total} finished tasks (Tier 1: {t1_name}, Tier 2: {t2_name}): {', '.join(parts)}.",
-        ]
+        lines = [f"Last {total} finished tasks: {', '.join(parts)}."]
         if trigger_text:
             lines.append(f"Escalation triggers: {trigger_text}.")
         return "\n".join(lines)
@@ -1684,7 +1665,7 @@ class Runner:
             )
             self.db.execute(
                 "INSERT INTO chat(role,text,repo) VALUES ('worker',?,?)",
-                (f"{clean_issue} · Queued for Flash worker: {clean_title}", clean_repo),
+                (f"{clean_issue} · Queued for Tier 1 worker: {clean_title}", clean_repo),
             )
         self.wake.set()
         return {"issue": clean_issue, "repo": clean_repo, "title": clean_title, "phase": "queued"}
@@ -1848,11 +1829,10 @@ class Runner:
             return {"issue": task_id, "phase": "finishing"}
         if row["phase"] not in {"parked", "blocked"}:
             raise ValueError(f"{task_id} is {row['phase']}, not parked.")
-        target_model = self.tier_model(tier)
         self.save_settings({DISPATCH_TIER_PREFIX + task_id: tier, RETRY_DIRECTION_PREFIX + task_id: direction.strip()})
         self.change(
             task_id,
-            event=f"Re-queued for {'Tier-2' if tier == 'tier2' else 'Tier-1'} worker ({target_model}).",
+            event=f"Re-queued for {'Tier 2' if tier == 'tier2' else 'Tier 1'} worker.",
             phase="queued",
             tier="",
             escalated=0,
@@ -1959,8 +1939,7 @@ class Runner:
                 full_plan += f"\n\nRetry direction:\n{direction}"
             self.change(
                 issue,
-                event=(f"Started Tier-2 worker ({chosen_model})." if tier2
-                       else f"Started Tier-1 worker ({chosen_model})."),
+                event=("Started Tier 2 worker." if tier2 else "Started Tier 1 worker."),
                 phase="working",
                 tier="tier2" if tier2 else "tier1",
                 escalated=0,
@@ -2032,7 +2011,7 @@ class Runner:
                 log_tail = redact(raw.decode("utf-8", errors="replace")).strip()[-3500:]
         parts = [f"Trigger: {trigger}", f"Reason: {reason}"]
         if diff_stat:
-            parts.append(f"Files touched by Flash:\n{diff_stat}")
+            parts.append(f"Files touched by Tier 1:\n{diff_stat}")
         if log_tail:
             parts.append(f"Tail of worker.log:\n{log_tail}")
         return "\n\n".join(parts)
@@ -2126,7 +2105,7 @@ class Runner:
         log_path = artifacts / "worker.log"
         env = self.opencode_auth_env()
         attempt_id = self.record_execution(
-            issue, "attempt", detail=f"Tier-1 ({tier1_model}) attempt started.",
+            issue, "attempt", detail="Tier 1 attempt started.",
             data={"attempt": row["attempts"], "tier": "tier1", "model": tier1_model, "notesReady": False},
         )
         self.open_execution(issue, "startup", detail="Setting up worktree.",
@@ -2139,9 +2118,9 @@ class Runner:
             await self.park(issue, str(error))
             return
 
-        self.close_execution_kind(issue, "startup", detail=f"Tier-1 worker ({tier1_model}) started.")
+        self.close_execution_kind(issue, "startup", detail="Tier 1 worker started.")
         self.open_execution(
-            issue, "worker", detail=f"Tier-1 worker ({tier1_model}) started.",
+            issue, "worker", detail="Tier 1 worker started.",
             data={"attempt": row["attempts"], "attemptId": attempt_id, "tier": "tier1", "model": tier1_model},
         )
         trigger = ""
@@ -2149,11 +2128,11 @@ class Runner:
         provider_paused = False
         try:
             with log_path.open("ab") as log:
-                log.write(f"\n--- tier 1 ({tier1_model}, attempt {row['attempts']}) ---\n".encode())
+                log.write(f"\n--- tier 1 (attempt {row['attempts']}) ---\n".encode())
                 await self._execute_worker_model(
                     issue, row["repo"], tier1_model, worker_prompt(row, artifacts), worktree, log, timeout=timeout,
                 )
-                self.close_execution_kind(issue, "worker", detail=f"Tier-1 worker ({tier1_model}) exited.")
+                self.close_execution_kind(issue, "worker", detail="Tier 1 worker exited.")
                 blocker = _read_blocker(artifacts, "Worker reported a blocker.")
                 if blocker is not None:
                     trigger, reason = "blocked", blocker
@@ -2166,9 +2145,9 @@ class Runner:
                     elif row["preview"]:
                         self.validate_walkthrough(issue)
         except TimeoutError:
-            self.close_execution_kind(issue, "worker", detail=f"Tier-1 worker ({tier1_model}) timed out.")
+            self.close_execution_kind(issue, "worker", detail="Tier 1 worker timed out.")
             trigger = "timeout"
-            reason = f"Tier-1 worker ({tier1_model}) exceeded its {timeout / 60:g}-minute timeout."
+            reason = f"Tier 1 worker exceeded its {timeout / 60:g}-minute timeout."
         except (RuntimeError, OSError, ValueError) as error:
             self.close_execution_kind(issue, "worker", detail=str(error))
             provider_paused = bool(self.setting("paused"))
@@ -2177,8 +2156,7 @@ class Runner:
 
         self.finish_attempt(
             issue, attempt_id,
-            detail=(f"Tier-1 ({tier1_model}) passed." if not trigger
-                    else f"Tier-1 ({tier1_model}) failed ({trigger}): {reason}"),
+            detail=("Tier 1 passed." if not trigger else f"Tier 1 failed ({trigger}): {reason}"),
         )
 
         if not trigger:
@@ -2197,7 +2175,7 @@ class Runner:
             branch = self.task(issue)["branch"]
             saved_work = f"WIP branch: {branch}." if branch else "Check the parked task for any local worktree."
             self.change(issue, notify=True, event=(
-                f"Tier-1 worker ({tier1_model}) timed out. {saved_work} Review the failure, then advise whether to retry with updated "
+                f"Tier 1 worker timed out. {saved_work} Review the failure, then advise whether to retry with updated "
                 "direction on Tier 1, fix the blocker first, or explicitly dispatch Tier 2. "
                 "Use retry_task with the selected tier when asked.\n\n" + receipt
                 + (f"\n\nWorker notes:\n{notes[:3500]}" if notes else "")))
@@ -2212,15 +2190,15 @@ class Runner:
         if not allowed:
             await self.park(
                 issue,
-                f"Tier-1 ({tier1_model}) failed ({trigger}: {reason}). Auto-escalation skipped: {quota_reason}",
+                f"Tier 1 failed ({trigger}: {reason}). Auto-escalation skipped: {quota_reason}",
                 trigger=trigger,
             )
             return
 
         receipt = await self._failure_receipt(worktree, base, log_path, trigger, reason)
-        await self.run_tier_two(issue, start_revision, trigger, receipt, tier1_model=tier1_model)
+        await self.run_tier_two(issue, start_revision, trigger, receipt)
 
-    async def run_tier_two(self, issue, start_revision, trigger="", receipt="", *, parked_branch="", tier1_model=""):
+    async def run_tier_two(self, issue, start_revision, trigger="", receipt="", *, parked_branch=""):
         row = self.task(issue)
         tier2_model = self.tier_model("tier2")
         worktree, artifacts = self.worktree(issue), self.artifacts(issue)
@@ -2229,12 +2207,12 @@ class Runner:
         timeout = worker_timeout_seconds(row["estimate"])
         esc_attempt = row["attempts"] + bool(trigger)
         esc_attempt_id = self.record_execution(
-            issue, "attempt", detail=f"Tier-2 ({tier2_model}) attempt started.",
+            issue, "attempt", detail="Tier 2 attempt started.",
             data={"attempt": esc_attempt, "tier": "tier2", "model": tier2_model, "trigger": trigger, "notesReady": False},
         )
         self.change(
             issue,
-            event=f"Tier-1 failed ({trigger}). Auto-escalating to {tier2_model}." if trigger else None,
+            event=f"Tier 1 failed ({trigger}). Auto-escalating to Tier 2." if trigger else None,
             tier="tier2",
             escalated=bool(trigger),
             trigger=trigger,
@@ -2246,17 +2224,17 @@ class Runner:
                 issue, row["repo"], esc_attempt_id, start_revision=start_revision, parked_branch=parked_branch,
             )
             self.open_execution(
-                issue, "worker", detail=f"Tier-2 worker ({tier2_model}) started.",
+                issue, "worker", detail="Tier 2 worker started.",
                 data={"attempt": esc_attempt, "attemptId": esc_attempt_id, "tier": "tier2", "model": tier2_model},
             )
             with log_path.open("ab") as log:
-                log.write(f"\n--- tier 2 ({tier2_model}) ---\n".encode())
+                log.write(b"\n--- tier 2 ---\n")
                 await self._execute_worker_model(
                     issue, row["repo"], tier2_model,
-                    escalation_prompt(self.task(issue), artifacts, receipt, tier1_model=tier1_model),
+                    escalation_prompt(self.task(issue), artifacts, receipt),
                     worktree, log, timeout=timeout, reserve=20 if trigger else 0,
                 )
-                self.close_execution_kind(issue, "worker", detail=f"Tier-2 worker ({tier2_model}) exited.")
+                self.close_execution_kind(issue, "worker", detail="Tier 2 worker exited.")
                 blocker = _read_blocker(artifacts, "Escalation reported a blocker.")
                 if blocker is not None:
                     raise RuntimeError(blocker)
@@ -2267,11 +2245,11 @@ class Runner:
                 if row["preview"]:
                     self.validate_walkthrough(issue)
         except TimeoutError:
-            self.close_execution_kind(issue, "worker", detail=f"Tier-2 worker ({tier2_model}) timed out.")
-            self.finish_attempt(issue, esc_attempt_id, detail=f"Tier-2 ({tier2_model}) timed out.")
+            self.close_execution_kind(issue, "worker", detail="Tier 2 worker timed out.")
+            self.finish_attempt(issue, esc_attempt_id, detail="Tier 2 timed out.")
             await self.park(
                 issue,
-                f"Tier-2 worker ({tier2_model}) exceeded its {timeout / 60:g}-minute timeout.",
+                f"Tier 2 worker exceeded its {timeout / 60:g}-minute timeout.",
                 trigger=trigger,
             )
             return
@@ -2281,7 +2259,7 @@ class Runner:
             await self.park(issue, f"Escalation failed: {error}", trigger=trigger)
             return
 
-        self.finish_attempt(issue, esc_attempt_id, detail=f"Tier-2 ({tier2_model}) passed.")
+        self.finish_attempt(issue, esc_attempt_id, detail="Tier 2 passed.")
         if row["preview"]:
             await self.publish_preview(issue)
         else:
@@ -2689,8 +2667,7 @@ class Runner:
             self.record_execution(issue, "failure", started=time.time(), ended=time.time(), detail=detail)
             self.change(issue, phase="finish_failed", detail=detail, event=detail, supersede=True)
             return
-        tier_key = "tier2" if row.get("tier") in ("tier2", "agy") or row.get("escalated") else "tier1"
-        tier_label = short_model_label(self.tier_model(tier_key))
+        tier_label = "Tier 2" if row.get("tier") in ("tier2", "agy") or row.get("escalated") else "Tier 1"
         detail = f"Done ({tier_label})."
         try:
             await self.cleanup(issue)

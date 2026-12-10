@@ -296,7 +296,7 @@ if os.environ.get("FIXTURE_AGY_ERROR"):
     print(json.dumps({"event": "result", "result": {"status": "ERROR", "error": os.environ["FIXTURE_AGY_ERROR"]}}), flush=True)
     sys.exit(1)
 
-if "Prior Tier-1 (" in prompt and "failure receipt" in prompt:
+if "Prior Tier 1 failure receipt" in prompt:
     match = re.search(r"Implement ([A-Z]+-\d+) ", prompt)
     issue_id = match.group(1) if match else "KIAN-101"
     workspace = fixture_root / "runs" / issue_id
@@ -3578,7 +3578,7 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
         self.assertEqual(self.git(self.remote, "show", "main:verified.txt"), "Tested")
         self.assertFalse(self.runner.worktree(ISSUE).exists())
         task = self.runner.task(ISSUE)
-        self.assertEqual((task["tier"], task["escalated"], task["detail"]), ("tier1", 0, "Done (DeepSeek Flash)."))
+        self.assertEqual((task["tier"], task["escalated"], task["detail"]), ("tier1", 0, "Done (Tier 1)."))
         # Zero agy subprocess calls occurred!
         self.assertFalse((self.root / "agy-calls.jsonl").exists())
 
@@ -4085,7 +4085,7 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
                 self.assertEqual(task["tier"], "tier2")
                 self.assertEqual(task["escalated"], 1)
                 self.assertEqual(task["trigger"], expected_trigger)
-                self.assertEqual(task["detail"], "Done (Neon (Medium)).")
+                self.assertEqual(task["detail"], "Done (Tier 2).")
                 self.assertEqual(self.git(self.remote, "show", "main:verified.txt"), "Escalated")
                 esc_prompt = (self.runner.artifacts(task_id) / "escalation-prompt.txt").read_text()
                 self.assertIn(f"Trigger: {expected_trigger}", esc_prompt)
@@ -4298,7 +4298,7 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
         await self.runner.finish("KIAN-702")
         finished = self.runner.task("KIAN-702")
         self.assertEqual(finished["phase"], "done")
-        self.assertEqual(finished["detail"], "Done (Neon (Medium)).")
+        self.assertEqual(finished["detail"], "Done (Tier 2).")
 
         stats = self.runner.stats()
         self.assertIn("1 passed on Tier 1", stats)
@@ -4349,7 +4349,7 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
                 await self.phase("done", issue=first)
             done_first = self.runner.task(first)
             self.assertEqual((done_first["tier"], done_first["escalated"], done_first["detail"]),
-                             ("tier1", 0, "Done (Hydrogen (Medium))."))
+                             ("tier1", 0, "Done (Tier 1)."))
             self.assertEqual(self.git(self.remote, "show", "main:verified.txt"), "AgyWorker")
 
             # Run Tier 1 Hydrogen failure -> auto-escalates to Tier 2 Neon (Medium).
@@ -4362,7 +4362,7 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
                 await self.phase("done", issue=second)
             done_second = self.runner.task(second)
             self.assertEqual((done_second["tier"], done_second["escalated"], done_second["detail"]),
-                             ("tier2", 1, "Done (Neon (Medium))."))
+                             ("tier2", 1, "Done (Tier 2)."))
             self.assertEqual(self.git(self.remote, "show", "main:verified.txt"), "Escalated")
 
             calls = [json.loads(line) for line in (self.root / "agy-calls.jsonl").read_text().splitlines()]
