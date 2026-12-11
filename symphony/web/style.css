@@ -904,47 +904,25 @@ summary { cursor: pointer; color: var(--ink-strong); font-size: .85rem; margin-t
 #config-dialog .config-row input[type="number"]:hover:not(:disabled) { border-color: var(--line-strong); }
 #config-dialog .config-row input[type="number"]:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 #config-dialog .config-row input[type="number"]:disabled { opacity: .55; cursor: not-allowed; }
-.config-gmail-setup {
-  margin-top: 10px;
-  padding: 8px 10px;
+#config-dialog .config-row input[type="email"],
+#config-dialog .config-row input[type="password"] {
+  flex: 0 1 260px;
+  min-width: 180px;
+  max-width: min(290px, 100%);
+  height: 32px;
+  padding: 0 10px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: var(--canvas);
-  font-size: 13px;
+  background: var(--surface-raised);
+  color: var(--ink-strong);
+  font: 13px/1.2 var(--mono);
 }
-.config-gmail-setup > summary { cursor: pointer; font-weight: 500; color: var(--ink-strong); }
-.config-gmail-setup[open] > summary { margin-bottom: 8px; }
-.config-code-pill {
-  flex: 1 1 200px;
-  min-width: 0;
-  padding: 5px 8px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  font: 12px/1.4 var(--mono);
-  overflow-x: auto;
-  white-space: nowrap;
-}
-.oauth-callback-body {
-  margin: 0;
-  min-height: 100dvh;
-  display: grid;
-  place-items: center;
-  padding: 24px;
-  background: var(--canvas);
-  color: var(--ink);
-}
-.oauth-callback-card {
-  max-width: 440px;
-  padding: 24px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
-  display: grid;
-  gap: 10px;
-}
-.oauth-callback-card h1 { margin: 0; font-size: 18px; color: var(--ink-strong); }
-.oauth-callback-card p { margin: 0; }
+#config-dialog .config-row input[type="email"]:hover:not(:disabled),
+#config-dialog .config-row input[type="password"]:hover:not(:disabled) { border-color: var(--line-strong); }
+#config-dialog .config-row input[type="email"]:focus-visible,
+#config-dialog .config-row input[type="password"]:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+#config-dialog .config-row input[type="email"]:disabled,
+#config-dialog .config-row input[type="password"]:disabled { opacity: .55; cursor: not-allowed; }
 .button-danger {
   border-radius: 0;
   border-color: var(--danger);

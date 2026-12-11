@@ -1,23 +1,19 @@
-"""Idle Backlog nudge timer + Gmail send_email & reply forwarder for the coordinator."""
+"""Idle Backlog nudge timer + Gmail App Password (SMTP/IMAP) bridge for the coordinator."""
 
 import asyncio
-import base64
 from contextlib import suppress
 from datetime import datetime, timezone
+from email import message_from_bytes
 from email.message import EmailMessage
+from email.policy import default as EMAIL_POLICY
 from email.utils import parseaddr
 import html
-import hashlib
-import hmac
+import imaplib
 import json
-import os
 import re
-import secrets
+import smtplib
 from stat import S_ISREG
 import time
-from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
-from urllib.request import Request, urlopen
 from uuid import uuid4
 
 from .execution import redact, register_secrets, write_private_text
@@ -25,12 +21,11 @@ from .runner import open_blockers
 from .services import CLOSED_STATES, ISSUE_ID
 
 
-GMAIL_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
-GMAIL_TOKEN_URL = "https://oauth2.googleapis.com/token"
-GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1/users/me"
-GMAIL_OAUTH_SCOPE = "https://www.googleapis.com/auth/gmail.modify"
-GMAIL_OAUTH_TTL_SECONDS = 600
-GMAIL_HTTP_TIMEOUT = 15
+GMAIL_SMTP_HOST = "smtp.gmail.com"
+GMAIL_SMTP_PORT = 465
+GMAIL_IMAP_HOST = "imap.gmail.com"
+GMAIL_IMAP_PORT = 993
+GMAIL_NET_TIMEOUT = 15
 GMAIL_CONFIG_NAME = "symphony-gmail.json"
 SYMPHONY_ORIGIN_HEADER = "X-Symphony-Gardener"
 SYMPHONY_ORIGIN_VALUE = "outbound"
@@ -57,6 +52,8 @@ SENSITIVE_RE = re.compile(
 EMAIL_RE = re.compile(r"^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$")
 TAG_RE = re.compile(r"<[^>]+>")
 QUOTED_SPLIT_RE = re.compile(r"^\s*On .+wrote:\s*$", re.I)
+IMAP_LIST_RE = re.compile(r'^\(([^)]*)\)\s+"[^"]*"\s+(.+)$')
+MSG_ID_TOKEN_RE = re.compile(r"[^A-Za-z0-9.@_+-]")
 
 
 def _parse_iso_timestamp(raw):
@@ -108,47 +105,56 @@ def strip_quoted_reply(body):
     return "\n".join(lines).strip()
 
 
-def _decode_gmail_body(payload):
-    if not isinstance(payload, dict):
-        return ""
-    mime = str(payload.get("mimeType") or "").lower()
-    body_data = (payload.get("body") or {}).get("data")
-    if mime == "text/plain" and isinstance(body_data, str) and body_data:
-        padded = body_data + "=" * (-len(body_data) % 4)
-        return base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8", errors="replace")
-    parts = payload.get("parts") or []
+def _extract_email_body(msg):
+    html_fallback = ""
+    parts = msg.walk() if msg.is_multipart() else [msg]
     for part in parts:
-        if isinstance(part, dict) and str(part.get("mimeType") or "").lower() == "text/plain":
-            found = _decode_gmail_body(part)
-            if found:
-                return found
-    for part in parts:
-        found = _decode_gmail_body(part)
-        if found:
-            return found
-    if mime == "text/html" and isinstance(body_data, str) and body_data:
-        padded = body_data + "=" * (-len(body_data) % 4)
-        raw_html = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8", errors="replace")
-        return html.unescape(TAG_RE.sub(" ", raw_html)).strip()
-    return ""
+        if part.is_multipart() or part.get_content_disposition() == "attachment":
+            continue
+        ctype = part.get_content_type()
+        try:
+            content = part.get_content()
+        except (KeyError, LookupError, ValueError):
+            payload = part.get_payload(decode=True)
+            content = payload.decode("utf-8", errors="replace") if isinstance(payload, (bytes, bytearray)) else ""
+        if not isinstance(content, str) or not content.strip():
+            continue
+        if ctype == "text/plain":
+            return content
+        if ctype == "text/html" and not html_fallback:
+            html_fallback = html.unescape(TAG_RE.sub(" ", content)).strip()
+    return html_fallback
 
 
-def _header_map(payload):
-    headers = {}
-    for entry in (payload or {}).get("headers") or []:
-        if isinstance(entry, dict) and entry.get("name"):
-            headers[str(entry["name"]).lower()] = str(entry.get("value") or "")
-    return headers
+def _sent_mailbox(imap):
+    with suppress(OSError, imaplib.IMAP4.error):
+        typ, lines = imap.list()
+        if typ == "OK" and lines:
+            for raw in lines:
+                line = raw.decode("utf-8", errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
+                match = IMAP_LIST_RE.match(line.strip())
+                if match and r"\Sent" in match.group(1).split():
+                    name = match.group(2).strip()
+                    return name if name.startswith('"') else f'"{name}"'
+    return '"[Gmail]/Sent Mail"'
+
+
+def _imap_uid_search(imap, header_name, needle):
+    token = MSG_ID_TOKEN_RE.sub("", str(needle or "").strip("<>"))
+    if not token:
+        return []
+    typ, data = imap.uid("SEARCH", None, "HEADER", header_name, token)
+    if typ != "OK" or not data or not data[0]:
+        return []
+    raw = data[0].decode("ascii", errors="ignore") if isinstance(data[0], (bytes, bytearray)) else str(data[0])
+    return [int(item) for item in raw.split() if item.isdigit()]
 
 
 class GmailClient:
-    """Minimal stdlib Gmail REST API client over HTTPS 443 using browser OAuth (PKCE)."""
+    """Minimal stdlib Gmail SMTP/IMAP client authenticated with a Google App Password."""
 
     def __init__(self, config_path):
         self.config_path = config_path
-        self._access_token = ""
-        self._expires_at = 0.0
-        self._pending_oauth = None
         self._register_saved_secrets()
 
     def _read_raw(self):
@@ -170,50 +176,22 @@ class GmailClient:
             return None, True
         return data, False
 
-    def _env_oauth_app(self):
-        cid = str(os.environ.get("GMAIL_OAUTH_CLIENT_ID") or "").strip()
-        csec = str(os.environ.get("GMAIL_OAUTH_CLIENT_SECRET") or "").strip()
-        if cid and csec:
-            register_secrets([csec])
-            return cid, csec
-        return "", ""
-
-    def _oauth_app(self):
-        env_cid, env_csec = self._env_oauth_app()
-        if env_cid and env_csec:
-            return env_cid, env_csec
-        data, malformed = self._read_raw()
-        if malformed or not data:
-            return "", ""
-        cid = str(data.get("client_id") or "").strip()
-        csec = str(data.get("client_secret") or "").strip()
-        return (cid, csec) if (cid and csec) else ("", "")
-
     def _register_saved_secrets(self):
-        self._env_oauth_app()
         data, malformed = self._read_raw()
         if malformed or not data:
             return
-        register_secrets([data.get("client_secret"), data.get("refresh_token")])
+        register_secrets([data.get("app_password")])
 
     def status(self):
         data, malformed = self._read_raw()
-        env_cid, env_csec = self._env_oauth_app()
         if malformed:
-            return {
-                "configured": False, "hasOAuthApp": bool(env_cid and env_csec),
-                "malformed": True, "email": "", "recipient": "",
-            }
-        cid = env_cid or str((data or {}).get("client_id") or "").strip()
-        csec = env_csec or str((data or {}).get("client_secret") or "").strip()
-        rtok = str((data or {}).get("refresh_token") or "").strip()
-        has_app = bool(cid and csec)
+            return {"configured": False, "malformed": True, "email": ""}
+        email = str((data or {}).get("email") or "").strip()
+        pw = str((data or {}).get("app_password") or "").strip()
         return {
-            "configured": bool(has_app and rtok),
-            "hasOAuthApp": has_app,
+            "configured": bool(email and pw),
             "malformed": False,
-            "email": str((data or {}).get("email") or ""),
-            "recipient": str((data or {}).get("recipient") or (data or {}).get("email") or ""),
+            "email": email,
         }
 
     def configured(self):
@@ -222,231 +200,78 @@ class GmailClient:
     def _credentials(self):
         data, malformed = self._read_raw()
         if malformed or not data:
-            raise RuntimeError("Gmail is not connected in Config.")
-        cid, csec = self._oauth_app()
-        rtok = str(data.get("refresh_token") or "").strip()
-        if not (cid and csec and rtok):
-            raise RuntimeError("Gmail is not connected in Config.")
-        return {
-            "client_id": cid,
-            "client_secret": csec,
-            "refresh_token": rtok,
-            "email": str(data.get("email") or "").strip(),
-            "recipient": str(data.get("recipient") or "").strip(),
-        }
+            raise RuntimeError("Gmail is not configured in Config.")
+        email = str(data.get("email") or "").strip()
+        pw = str(data.get("app_password") or "").strip()
+        if not (email and pw):
+            raise RuntimeError("Gmail is not configured in Config.")
+        return {"email": email, "app_password": pw}
 
-    def _http_json_sync(self, url, *, method="GET", body=None, headers=None, form=False):
-        req_headers = dict(headers or {})
-        payload = None
-        if body is not None:
-            if form:
-                payload = urlencode(body).encode("utf-8")
-                req_headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
-            else:
-                payload = json.dumps(body).encode("utf-8")
-                req_headers.setdefault("Content-Type", "application/json")
-        request = Request(url, data=payload, headers=req_headers, method=method)
+    def _verify_sync(self, email, app_password):
         try:
-            with urlopen(request, timeout=GMAIL_HTTP_TIMEOUT) as response:
-                raw = response.read(2 * 1024 * 1024).decode("utf-8", errors="replace")
-        except HTTPError as error:
-            detail = ""
-            with suppress(OSError):
-                detail = error.read(1024).decode("utf-8", errors="replace")
-            raise RuntimeError(f"Gmail API HTTP {error.code}: {redact(detail)[:200]}") from None
-        except (URLError, OSError, TimeoutError) as error:
-            raise RuntimeError(f"Gmail API request failed: {redact(str(error))[:200]}") from None
+            with smtplib.SMTP_SSL(GMAIL_SMTP_HOST, GMAIL_SMTP_PORT, timeout=GMAIL_NET_TIMEOUT) as smtp:
+                smtp.login(email, app_password)
+        except (smtplib.SMTPException, OSError, TimeoutError) as error:
+            raise RuntimeError(f"Gmail SMTP login failed: {redact(str(error))[:200]}") from None
+        imap = None
         try:
-            parsed = json.loads(raw) if raw else {}
-        except ValueError:
-            raise RuntimeError("Gmail API returned invalid JSON.") from None
-        if not isinstance(parsed, dict):
-            raise RuntimeError("Gmail API returned an unexpected payload.")
-        return parsed
+            imap = imaplib.IMAP4_SSL(GMAIL_IMAP_HOST, GMAIL_IMAP_PORT, timeout=GMAIL_NET_TIMEOUT)
+            imap.login(email, app_password)
+            typ, _ = imap.select(_sent_mailbox(imap), readonly=True)
+            if typ != "OK":
+                raise RuntimeError("Could not open Gmail Sent Mail over IMAP.")
+        except (imaplib.IMAP4.error, OSError, TimeoutError) as error:
+            raise RuntimeError(f"Gmail IMAP login failed: {redact(str(error))[:200]}") from None
+        finally:
+            if imap is not None:
+                with suppress(OSError, imaplib.IMAP4.error):
+                    imap.logout()
 
-    def _get_access_token_sync(self, creds):
-        now = time.time()
-        if self._access_token and now < self._expires_at - 60:
-            return self._access_token
-        payload = self._http_json_sync(
-            GMAIL_TOKEN_URL,
-            method="POST",
-            body={
-                "client_id": creds["client_id"],
-                "client_secret": creds["client_secret"],
-                "refresh_token": creds["refresh_token"],
-                "grant_type": "refresh_token",
-            },
-            form=True,
-        )
-        token = str(payload.get("access_token") or "").strip()
-        if not token:
-            raise RuntimeError("Google OAuth did not return an access token.")
-        expires_in = _bounded_int(payload.get("expires_in"), 3600, 60, 86400)
-        register_secrets([token])
-        self._access_token = token
-        self._expires_at = now + expires_in
-        return token
-
-    def import_oauth_json(self, raw_json):
-        if not isinstance(raw_json, str) or not raw_json.strip() or len(raw_json) > 65536:
-            raise ValueError("Choose a valid Google OAuth client JSON file.")
-        try:
-            parsed = json.loads(raw_json)
-        except ValueError:
-            raise ValueError("Invalid JSON file.") from None
-        if not isinstance(parsed, dict):
-            raise ValueError("Invalid Google OAuth JSON object.")
-        section = parsed.get("web") or parsed.get("installed") or parsed
-        if not isinstance(section, dict):
-            raise ValueError("Invalid Google OAuth JSON structure.")
-        cid = str(section.get("client_id") or "").strip()
-        csec = str(section.get("client_secret") or "").strip()
-        if not cid or not csec:
-            raise ValueError("Google OAuth JSON must contain client_id and client_secret.")
-        register_secrets([csec])
-        existing, malformed = self._read_raw()
-        creds = dict(existing) if (existing and not malformed) else {}
-        creds["client_id"] = cid
-        creds["client_secret"] = csec
-        write_private_text(self.config_path, json.dumps(creds, indent=2, sort_keys=True) + "\n")
+    async def save_credentials(self, email, app_password):
+        clean_email = str(email or "").strip()
+        raw_pw = str(app_password or "")
+        clean_pw = re.sub(r"\s+", "", raw_pw)
+        if not EMAIL_RE.fullmatch(clean_email):
+            raise ValueError("Enter a valid Gmail address.")
+        if len(clean_pw) < 8:
+            raise ValueError("Enter your 16-character Google App Password.")
+        register_secrets([raw_pw.strip(), clean_pw])
+        await asyncio.to_thread(self._verify_sync, clean_email, clean_pw)
+        payload = {"email": clean_email, "app_password": clean_pw}
+        write_private_text(self.config_path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
         return self.status()
-
-    def start_oauth(self, redirect_uri):
-        cid, csec = self._oauth_app()
-        if not (cid and csec):
-            raise ValueError("Import your Google OAuth JSON first, then click Connect with Google.")
-        clean_redirect = str(redirect_uri or "").strip()
-        if not (clean_redirect.startswith("https://") or clean_redirect.startswith("http://127.0.0.1")
-                or clean_redirect.startswith("http://localhost")):
-            raise ValueError("Invalid OAuth redirect URI.")
-        state = secrets.token_urlsafe(24)
-        verifier = secrets.token_urlsafe(48)
-        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).decode("ascii").rstrip("=")
-        self._pending_oauth = {
-            "state": state,
-            "verifier": verifier,
-            "redirect_uri": clean_redirect,
-            "expires_at": time.time() + GMAIL_OAUTH_TTL_SECONDS,
-        }
-        params = urlencode({
-            "client_id": cid,
-            "redirect_uri": clean_redirect,
-            "response_type": "code",
-            "scope": GMAIL_OAUTH_SCOPE,
-            "access_type": "offline",
-            "prompt": "consent",
-            "include_granted_scopes": "true",
-            "state": state,
-            "code_challenge": challenge,
-            "code_challenge_method": "S256",
-        })
-        return f"{GMAIL_AUTH_URL}?{params}"
-
-    def _complete_oauth_sync(self, code, state):
-        pending = self._pending_oauth
-        self._pending_oauth = None
-        if not pending or time.time() > pending["expires_at"]:
-            raise ValueError("Gmail sign-in session expired. Click Connect with Google again.")
-        if not isinstance(state, str) or not hmac.compare_digest(pending["state"], state):
-            raise ValueError("Invalid Gmail OAuth state token.")
-        clean_code = str(code or "").strip()
-        if not clean_code:
-            raise ValueError("Missing Google authorization code.")
-        cid, csec = self._oauth_app()
-        if not (cid and csec):
-            raise RuntimeError("Google OAuth client credentials are missing.")
-        payload = self._http_json_sync(
-            GMAIL_TOKEN_URL,
-            method="POST",
-            body={
-                "code": clean_code,
-                "client_id": cid,
-                "client_secret": csec,
-                "redirect_uri": pending["redirect_uri"],
-                "code_verifier": pending["verifier"],
-                "grant_type": "authorization_code",
-            },
-            form=True,
-        )
-        access_token = str(payload.get("access_token") or "").strip()
-        refresh_token = str(payload.get("refresh_token") or "").strip()
-        existing, malformed = self._read_raw()
-        if not refresh_token and existing and not malformed:
-            refresh_token = str(existing.get("refresh_token") or "").strip()
-        if not access_token or not refresh_token:
-            raise RuntimeError("Google did not return a Gmail refresh token. Revoke old access and try again.")
-        register_secrets([access_token, refresh_token])
-        expires_in = _bounded_int(payload.get("expires_in"), 3600, 60, 86400)
-        self._access_token = access_token
-        self._expires_at = time.time() + expires_in
-        profile = self._http_json_sync(
-            f"{GMAIL_API_BASE}/profile",
-            headers={"Authorization": f"Bearer {access_token}"},
-        )
-        email_addr = str(profile.get("emailAddress") or "").strip()
-        if not email_addr or not EMAIL_RE.fullmatch(email_addr):
-            raise RuntimeError("Could not read Gmail account email address from profile.")
-        creds = {
-            "client_id": cid,
-            "client_secret": csec,
-            "refresh_token": refresh_token,
-            "email": email_addr,
-            "recipient": email_addr,
-        }
-        write_private_text(self.config_path, json.dumps(creds, indent=2, sort_keys=True) + "\n")
-        return self.status()
-
-    async def complete_oauth(self, code, state):
-        return await asyncio.to_thread(self._complete_oauth_sync, code, state)
 
     def clear_credentials(self):
-        self._access_token = ""
-        self._expires_at = 0.0
-        self._pending_oauth = None
-        existing, malformed = self._read_raw()
-        if existing and not malformed and existing.get("refresh_token") and existing.get("client_id") and existing.get("client_secret"):
-            # First click disconnects Gmail account while keeping the imported OAuth app ready for 1-click reconnect.
-            kept = {"client_id": existing["client_id"], "client_secret": existing["client_secret"]}
-            write_private_text(self.config_path, json.dumps(kept, indent=2, sort_keys=True) + "\n")
-            return self.status()
         if self.config_path.exists() or self.config_path.is_symlink():
             self.config_path.unlink()
         return self.status()
 
     def _send_sync(self, subject, body_text, *, thread_id="", in_reply_to="", references=""):
         creds = self._credentials()
-        token = self._get_access_token_sync(creds)
-        to_addr = creds["recipient"] or creds["email"]
-        if not to_addr:
-            to_addr = self._verify_profile_sync(creds)
         rfc_id = f"<symphony-{uuid4().hex}@symphony.local>"
         msg = EmailMessage()
-        msg["To"] = to_addr
-        if creds["email"]:
-            msg["From"] = creds["email"]
+        msg["From"] = creds["email"]
+        msg["To"] = creds["email"]
         msg["Subject"] = subject
         msg["Message-ID"] = rfc_id
         msg[SYMPHONY_ORIGIN_HEADER] = SYMPHONY_ORIGIN_VALUE
         if in_reply_to:
             msg["In-Reply-To"] = in_reply_to
-            msg["References"] = references or in_reply_to
+            ref_parts = [p for p in (thread_id, references, in_reply_to) if p]
+            dedup_refs = list(dict.fromkeys(" ".join(ref_parts).split()))
+            msg["References"] = " ".join(dedup_refs)
         msg.set_content(body_text)
-        encoded = base64.urlsafe_b64encode(msg.as_bytes()).decode("ascii")
-        payload = {"raw": encoded}
-        if thread_id:
-            payload["threadId"] = thread_id
-        sent = self._http_json_sync(
-            f"{GMAIL_API_BASE}/messages/send",
-            method="POST",
-            body=payload,
-            headers={"Authorization": f"Bearer {token}"},
-        )
+        try:
+            with smtplib.SMTP_SSL(GMAIL_SMTP_HOST, GMAIL_SMTP_PORT, timeout=GMAIL_NET_TIMEOUT) as smtp:
+                smtp.login(creds["email"], creds["app_password"])
+                smtp.send_message(msg)
+        except (smtplib.SMTPException, OSError, TimeoutError) as error:
+            raise RuntimeError(f"Gmail send failed: {redact(str(error))[:200]}") from None
         return {
-            "id": str(sent.get("id") or ""),
-            "threadId": str(sent.get("threadId") or thread_id),
+            "id": rfc_id,
+            "threadId": thread_id or rfc_id,
             "rfcMessageId": rfc_id,
-            "to": to_addr,
+            "to": creds["email"],
         }
 
     async def send(self, subject, body_text, *, thread_id="", in_reply_to="", references=""):
@@ -457,47 +282,64 @@ class GmailClient:
 
     def _find_reply_sync(self, thread_id, *, after_message_id=""):
         creds = self._credentials()
-        token = self._get_access_token_sync(creds)
-        thread = self._http_json_sync(
-            f"{GMAIL_API_BASE}/threads/{thread_id}?format=full",
-            headers={"Authorization": f"Bearer {token}"},
-        )
-        messages = thread.get("messages") or []
-        seen_anchor = not bool(after_message_id)
-        owner_email = creds["email"].lower()
-        recipient_email = (creds["recipient"] or creds["email"]).lower()
-        same_mailbox = not recipient_email or recipient_email == owner_email
+        imap = None
+        try:
+            imap = imaplib.IMAP4_SSL(GMAIL_IMAP_HOST, GMAIL_IMAP_PORT, timeout=GMAIL_NET_TIMEOUT)
+            imap.login(creds["email"], creds["app_password"])
+            typ, _ = imap.select(_sent_mailbox(imap), readonly=True)
+            if typ != "OK":
+                raise RuntimeError("Could not open Gmail Sent Mail over IMAP.")
+            uids = set()
+            for header_name in ("Message-ID", "In-Reply-To", "References"):
+                uids.update(_imap_uid_search(imap, header_name, thread_id))
+            if after_message_id and after_message_id != thread_id:
+                for header_name in ("Message-ID", "In-Reply-To", "References"):
+                    uids.update(_imap_uid_search(imap, header_name, after_message_id))
+            if not uids:
+                return None
 
-        for message in messages:
-            if not isinstance(message, dict):
-                continue
-            msg_id = str(message.get("id") or "")
-            if not seen_anchor:
-                if msg_id == after_message_id:
-                    seen_anchor = True
-                continue
-            labels = set(message.get("labelIds") or [])
-            if "DRAFT" in labels or "TRASH" in labels or "SPAM" in labels:
-                continue
-            payload = message.get("payload") or {}
-            headers = _header_map(payload)
-            if headers.get(SYMPHONY_ORIGIN_HEADER.lower()) == SYMPHONY_ORIGIN_VALUE:
-                continue
-            from_addr = parseaddr(headers.get("from", ""))[1].strip().lower()
-            if same_mailbox:
-                if "SENT" not in labels:
+            parsed = []
+            for uid in sorted(uids):
+                ftyp, fdata = imap.uid("FETCH", str(uid), "(RFC822)")
+                if ftyp != "OK" or not fdata:
                     continue
-            else:
-                if "SENT" not in labels and not ("INBOX" in labels and from_addr == recipient_email):
+                raw_bytes = next(
+                    (item[1] for item in fdata if isinstance(item, tuple) and isinstance(item[1], (bytes, bytearray))),
+                    None,
+                )
+                if not raw_bytes:
                     continue
-            body = strip_quoted_reply(_decode_gmail_body(payload))
+                msg = message_from_bytes(raw_bytes, policy=EMAIL_POLICY)
+                msg_id = str(msg.get("Message-ID") or "").strip() or f"uid-{uid}"
+                parsed.append((uid, msg_id, msg))
+        except (imaplib.IMAP4.error, OSError, TimeoutError) as error:
+            raise RuntimeError(f"Gmail reply check failed: {redact(str(error))[:200]}") from None
+        finally:
+            if imap is not None:
+                with suppress(OSError, imaplib.IMAP4.error):
+                    imap.logout()
+
+        anchor_indices = [idx for idx, (_, mid, _) in enumerate(parsed) if after_message_id and mid == after_message_id]
+        candidates = parsed[anchor_indices[-1] + 1:] if anchor_indices else parsed
+        anchor_token = after_message_id.strip("<>") if after_message_id else ""
+
+        for _uid, msg_id, msg in candidates:
+            if str(msg.get(SYMPHONY_ORIGIN_HEADER) or "").strip() == SYMPHONY_ORIGIN_VALUE:
+                continue
+            if after_message_id and msg_id == after_message_id:
+                continue
+            if not anchor_indices and anchor_token:
+                refs_blob = f"{msg.get('In-Reply-To') or ''} {msg.get('References') or ''}"
+                if anchor_token not in refs_blob:
+                    continue
+            body = strip_quoted_reply(_extract_email_body(msg))
             if not body:
                 continue
             return {
                 "messageId": msg_id,
-                "rfcMessageId": headers.get("message-id", ""),
-                "subject": headers.get("subject", ""),
-                "from": from_addr,
+                "rfcMessageId": msg_id,
+                "subject": str(msg.get("Subject") or ""),
+                "from": parseaddr(str(msg.get("From") or ""))[1].strip().lower(),
                 "body": body[:8000],
             }
         return None

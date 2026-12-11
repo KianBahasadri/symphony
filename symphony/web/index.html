@@ -354,25 +354,23 @@
       </section>
       <section class="config-section config-provider" aria-labelledby="config-gmail-heading">
         <h2 id="config-gmail-heading">Gmail</h2>
-        <p class="muted config-note">Connect Gmail with Google OAuth so the coordinator can email you via <code>send_email</code> and route your replies straight back into chat.</p>
+        <p class="muted config-note">Create a 16-character App Password at <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noreferrer">myaccount.google.com/apppasswords</a> (requires 2-Step Verification), then enter it below. Stored privately on the pod PVC so the coordinator can email you via <code>send_email</code> and receive your replies.</p>
         <p id="config-gmail-status" role="status"></p>
-        <div class="config-controls">
-          <button id="config-gmail-connect" class="editor-primary" type="button" disabled>Connect with Google</button>
-          <button id="config-gmail-test" type="button" hidden>Send test email</button>
-          <button id="config-gmail-clear" type="button" hidden>Disconnect</button>
-        </div>
-        <details id="config-gmail-setup" class="config-gmail-setup">
-          <summary>One-time Google OAuth app setup</summary>
-          <p class="muted config-note">Add this redirect URI to a Google Cloud OAuth Web Client (<a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noreferrer">Google Cloud Credentials</a>), download its JSON, and import it once:</p>
+        <form id="config-gmail-form" class="config-appearance-grid">
+          <label class="config-row" for="config-gmail-email">
+            <span>Gmail address</span>
+            <input id="config-gmail-email" type="email" autocomplete="email" spellcheck="false" placeholder="you@gmail.com" required>
+          </label>
+          <label class="config-row" for="config-gmail-password">
+            <span>App Password</span>
+            <input id="config-gmail-password" type="password" autocomplete="new-password" spellcheck="false" placeholder="xxxx xxxx xxxx xxxx" required>
+          </label>
           <div class="config-controls">
-            <code id="config-gmail-redirect-uri" class="config-code-pill"></code>
-            <button id="config-gmail-copy-uri" type="button">Copy URI</button>
+            <button id="config-gmail-save" class="editor-primary" type="submit">Save Gmail</button>
+            <button id="config-gmail-test" type="button" hidden>Send test email</button>
+            <button id="config-gmail-clear" type="button" hidden>Remove</button>
           </div>
-          <div class="config-controls">
-            <input id="config-gmail-json-file" type="file" accept=".json,application/json" hidden>
-            <button id="config-gmail-import" type="button">Import Google OAuth JSON…</button>
-          </div>
-        </details>
+        </form>
         <p id="config-gmail-feedback" class="config-feedback muted" role="status"></p>
       </section>
       <section class="config-section" aria-labelledby="config-updates-heading">

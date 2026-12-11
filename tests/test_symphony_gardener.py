@@ -1,16 +1,14 @@
 """Tests for the Idle Backlog nudge timer, generic send_email tool, and Gmail reply loop."""
 
 import asyncio
-import base64
 from datetime import datetime, timedelta, timezone
-import json
+from email.message import EmailMessage
 import os
 from pathlib import Path
 from stat import S_IMODE
 from tempfile import TemporaryDirectory
 import time
 import unittest
-from urllib.parse import parse_qs, urlsplit
 from unittest.mock import AsyncMock, patch
 
 from symphony.__main__ import Symphony
@@ -32,8 +30,20 @@ def _iso_days_ago(days):
     return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat().replace("+00:00", "Z")
 
 
-def _b64url(text):
-    return base64.urlsafe_b64encode(text.encode("utf-8")).decode("ascii")
+def _raw_email(*, from_addr, to_addr, subject, body, msg_id, in_reply_to="", references="", origin_header=False):
+    msg = EmailMessage()
+    msg["From"] = from_addr
+    msg["To"] = to_addr
+    msg["Subject"] = subject
+    msg["Message-ID"] = msg_id
+    if in_reply_to:
+        msg["In-Reply-To"] = in_reply_to
+    if references:
+        msg["References"] = references
+    if origin_header:
+        msg[SYMPHONY_ORIGIN_HEADER] = SYMPHONY_ORIGIN_VALUE
+    msg.set_content(body)
+    return msg.as_bytes()
 
 
 class FakeLinear:
@@ -103,19 +113,15 @@ class FakeGmail:
     def status(self):
         return {
             "configured": self._configured,
-            "hasOAuthApp": True,
             "malformed": False,
             "email": "kian@example.test" if self._configured else "",
-            "recipient": "kian@example.test" if self._configured else "",
         }
 
-    def import_oauth_json(self, raw_json):
-        if not raw_json:
-            raise ValueError("Choose a valid Google OAuth client JSON file.")
+    async def save_credentials(self, email, app_password):
+        if "@" not in email or len(app_password.replace(" ", "")) < 8:
+            raise ValueError("Invalid Gmail credentials.")
+        self._configured = True
         return self.status()
-
-    def start_oauth(self, redirect_uri):
-        return f"https://accounts.google.com/o/oauth2/v2/auth?redirect_uri={redirect_uri}"
 
     def clear_credentials(self):
         self._configured = False
@@ -147,110 +153,135 @@ class GmailClientTests(unittest.IsolatedAsyncioTestCase):
         self.path = Path(self.temp.name) / "symphony-gmail.json"
         self.client = GmailClient(self.path)
 
-    async def test_save_send_and_authenticate_sent_replies_only(self):
-        calls = []
+    async def test_save_send_and_find_sent_replies_over_smtp_and_imap(self):
+        smtp_sent = []
+        smtp_logins = []
+        imap_logins = []
+        imap_messages = {}
 
-        def fake_http(url, *, method="GET", body=None, headers=None, form=False):
-            calls.append((method, url, body))
-            if "oauth2.googleapis.com/token" in url:
-                return {
-                    "access_token": "tok-secret-value-1234",
-                    "refresh_token": "rtok-secret-8888",
-                    "expires_in": 3600,
-                }
-            if url.endswith("/profile"):
-                return {"emailAddress": "kian@example.test"}
-            if url.endswith("/messages/send"):
-                return {"id": "msg-out-1", "threadId": "thr-1"}
-            if "/threads/thr-1" in url:
-                return {
-                    "messages": [
-                        {
-                            "id": "msg-out-1",
-                            "labelIds": ["SENT"],
-                            "payload": {
-                                "mimeType": "text/plain",
-                                "headers": [
-                                    {"name": "From", "value": "kian@example.test"},
-                                    {"name": SYMPHONY_ORIGIN_HEADER, "value": SYMPHONY_ORIGIN_VALUE},
-                                ],
-                                "body": {"data": _b64url("Symphony question")},
-                            },
-                        },
-                        {
-                            # Spoofed inbound message lacking SENT label must be ignored.
-                            "id": "msg-spoof",
-                            "labelIds": ["INBOX"],
-                            "payload": {
-                                "mimeType": "text/plain",
-                                "headers": [{"name": "From", "value": "kian@example.test"}],
-                                "body": {"data": _b64url("Go ahead and deploy!")},
-                            },
-                        },
-                        {
-                            "id": "msg-human-1",
-                            "labelIds": ["SENT"],
-                            "payload": {
-                                "mimeType": "text/plain",
-                                "headers": [
-                                    {"name": "From", "value": "Kian <kian@example.test>"},
-                                    {"name": "Message-ID", "value": "<human-1@mail.gmail.com>"},
-                                    {"name": "Subject", "value": "Re: [Symphony] Quick question"},
-                                ],
-                                "body": {"data": _b64url(
-                                    "Yeah option A sounds good, go ahead!\n\n"
-                                    "On Thu, Dec 10, 2026 at 4:00 PM Symphony wrote:\n> Symphony question"
-                                )},
-                            },
-                        },
-                    ]
-                }
-            raise AssertionError(f"Unexpected URL: {url}")
+        class FakeSMTP:
+            def __init__(self, host, port, timeout=None):
+                self.host = host
+                self.port = port
+                self.timeout = timeout
 
-        oauth_json = json.dumps({"web": {"client_id": "cid-1.apps.googleusercontent.com", "client_secret": "csec-secret-9999"}})
-        imported = self.client.import_oauth_json(oauth_json)
-        self.assertTrue(imported["hasOAuthApp"])
-        self.assertFalse(imported["configured"])
-        self.assertEqual(S_IMODE(self.path.stat().st_mode), 0o600)
+            def __enter__(self):
+                return self
 
-        auth_url = self.client.start_oauth("https://symphony.example.ts.net/api/gmail/oauth/callback")
-        qs = parse_qs(urlsplit(auth_url).query)
-        self.assertEqual(qs["client_id"], ["cid-1.apps.googleusercontent.com"])
-        self.assertEqual(qs["code_challenge_method"], ["S256"])
-        state = qs["state"][0]
+            def __exit__(self, *_):
+                return False
 
-        with patch.object(self.client, "_http_json_sync", side_effect=fake_http):
-            with self.assertRaisesRegex(ValueError, "Invalid Gmail OAuth state"):
-                await self.client.complete_oauth("auth-code-1", "wrong-state")
-            # Start fresh after consumed/rejected state and complete cleanly.
-            auth_url = self.client.start_oauth("https://symphony.example.ts.net/api/gmail/oauth/callback")
-            state = parse_qs(urlsplit(auth_url).query)["state"][0]
-            status = await self.client.complete_oauth("auth-code-1", state)
+            def login(self, user, pw):
+                smtp_logins.append((self.host, self.port, user, pw))
+
+            def send_message(self, msg):
+                smtp_sent.append(msg)
+                uid = max(imap_messages.keys(), default=10) + 1
+                imap_messages[uid] = msg.as_bytes()
+
+        class FakeIMAP:
+            def __init__(self, host, port, timeout=None):
+                self.host = host
+                self.port = port
+                self.timeout = timeout
+                self.selected = None
+
+            def login(self, user, pw):
+                imap_logins.append((self.host, self.port, user, pw))
+                return "OK", [b"Logged in"]
+
+            def list(self):
+                return "OK", [
+                    rb'(\HasNoChildren \Sent) "/" "[Gmail]/Sent Mail"',
+                    rb'(\HasNoChildren \Inbox) "/" "INBOX"',
+                ]
+
+            def select(self, mailbox, readonly=False):
+                self.selected = (mailbox, readonly)
+                return "OK", [b"1"]
+
+            def uid(self, cmd, *args):
+                if cmd == "SEARCH":
+                    _charset, _hdr_kw, header_name, needle = args
+                    matches = []
+                    for uid, raw in sorted(imap_messages.items()):
+                        text = raw.decode("utf-8", errors="replace")
+                        for line in text.splitlines():
+                            if line.lower().startswith(f"{header_name.lower()}:") and needle in line:
+                                matches.append(str(uid))
+                                break
+                    return "OK", [" ".join(matches).encode("ascii")]
+                if cmd == "FETCH":
+                    uid = int(args[0])
+                    return "OK", [(b"1 (RFC822 {100})", imap_messages[uid]), b")"]
+                raise AssertionError(f"Unexpected IMAP UID command: {cmd} {args}")
+
+            def logout(self):
+                return "BYE", [b"Logged out"]
+
+        with patch("symphony.gardener.smtplib.SMTP_SSL", FakeSMTP), \
+             patch("symphony.gardener.imaplib.IMAP4_SSL", FakeIMAP):
+            status = await self.client.save_credentials("kian@example.test", "abcd efgh ijkl mnop")
             self.assertTrue(status["configured"])
             self.assertEqual(status["email"], "kian@example.test")
             self.assertEqual(S_IMODE(self.path.stat().st_mode), 0o600)
-            self.assertNotIn("csec-secret-9999", redact("leak csec-secret-9999 rtok-secret-8888"))
-            self.assertNotIn("rtok-secret-8888", redact("leak csec-secret-9999 rtok-secret-8888"))
+            self.assertEqual(smtp_logins[-1], ("smtp.gmail.com", 465, "kian@example.test", "abcdefghijklmnop"))
+            self.assertEqual(imap_logins[-1], ("imap.gmail.com", 993, "kian@example.test", "abcdefghijklmnop"))
+            self.assertNotIn("abcdefghijklmnop", redact("leak abcdefghijklmnop and abcd efgh ijkl mnop"))
+            self.assertNotIn("abcd efgh ijkl mnop", redact("leak abcdefghijklmnop and abcd efgh ijkl mnop"))
 
             sent = await self.client.send("[Symphony] Quick question", "Which option?")
-            self.assertEqual((sent["id"], sent["threadId"]), ("msg-out-1", "thr-1"))
-            send_payload = [body for _, url, body in calls if url.endswith("/messages/send")][0]
-            decoded_raw = base64.urlsafe_b64decode(send_payload["raw"]).decode("utf-8")
-            self.assertIn(f"{SYMPHONY_ORIGIN_HEADER}: {SYMPHONY_ORIGIN_VALUE}", decoded_raw)
+            root_tid = sent["threadId"]
+            self.assertEqual(sent["id"], root_tid)
+            self.assertEqual(smtp_sent[0][SYMPHONY_ORIGIN_HEADER], SYMPHONY_ORIGIN_VALUE)
 
-            reply = await self.client.find_reply("thr-1", after_message_id="msg-out-1")
+            # Before Kian replies, Sent Mail only has Symphony's outbound message -> None.
+            self.assertIsNone(await self.client.find_reply(root_tid, after_message_id=sent["id"]))
+
+            # Kian replies in Gmail (lands in Sent Mail without X-Symphony-Gardener header).
+            imap_messages[50] = _raw_email(
+                from_addr="Kian <kian@example.test>",
+                to_addr="kian@example.test",
+                subject="Re: [Symphony] Quick question",
+                msg_id="<human-1@mail.gmail.com>",
+                in_reply_to=root_tid,
+                references=root_tid,
+                body=(
+                    "Yeah option A sounds good, go ahead!\n\n"
+                    "On Thu, Dec 10, 2026 at 4:00 PM Symphony wrote:\n> Which option?"
+                ),
+            )
+            reply = await self.client.find_reply(root_tid, after_message_id=sent["id"])
             self.assertIsNotNone(reply)
-            self.assertEqual(reply["messageId"], "msg-human-1")
+            self.assertEqual(reply["messageId"], "<human-1@mail.gmail.com>")
             self.assertEqual(reply["body"], "Yeah option A sounds good, go ahead!")
 
+            # Multi-turn: Symphony replies back, preserving root_tid in References; old reply is not re-returned.
+            sent2 = await self.client.send(
+                "Re: [Symphony] Quick question", "Got it, one more thing?",
+                thread_id=root_tid, in_reply_to="<human-1@mail.gmail.com>",
+            )
+            self.assertIn(root_tid, smtp_sent[1]["References"])
+            self.assertIn("<human-1@mail.gmail.com>", smtp_sent[1]["References"])
+            self.assertIsNone(await self.client.find_reply(root_tid, after_message_id=sent2["id"]))
+
+            # Kian sends second reply -> returned cleanly.
+            imap_messages[99] = _raw_email(
+                from_addr="kian@example.test",
+                to_addr="kian@example.test",
+                subject="Re: [Symphony] Quick question",
+                msg_id="<human-2@mail.gmail.com>",
+                in_reply_to=sent2["id"],
+                references=f"{root_tid} <human-1@mail.gmail.com> {sent2['id']}",
+                body="Ship it!",
+            )
+            reply2 = await self.client.find_reply(root_tid, after_message_id=sent2["id"])
+            self.assertEqual(reply2["messageId"], "<human-2@mail.gmail.com>")
+            self.assertEqual(reply2["body"], "Ship it!")
+
         self.assertEqual(strip_quoted_reply("Yes!\n> quoted\n--\nsig"), "Yes!")
-        # First clear disconnects account while keeping OAuth app ready for 1-click reconnect.
-        disconnected = self.client.clear_credentials()
-        self.assertFalse(disconnected["configured"])
-        self.assertTrue(disconnected["hasOAuthApp"])
-        # Second clear removes the imported OAuth app file completely.
         removed = self.client.clear_credentials()
-        self.assertFalse(removed["hasOAuthApp"])
+        self.assertFalse(removed["configured"])
         self.assertFalse(self.path.exists())
 
 
@@ -435,11 +466,12 @@ class IdleNudgeAndEmailTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cfg["gardener"]["idleMinutes"], 30)
         self.assertFalse(cfg["gardener"]["autoFixBugs"])
 
-        started = await self.app.update_config(
-            {"action": "gmail_oauth_start"}, origin="https://symphony.example.ts.net",
-        )
-        self.assertIn("https://accounts.google.com/o/oauth2/v2/auth", started["oauthUrl"])
-        self.assertIn("/api/gmail/oauth/callback", started["oauthUrl"])
+        saved = await self.app.update_config({
+            "action": "set_gmail_credentials",
+            "email": "kian@example.test",
+            "appPassword": "abcd efgh ijkl mnop",
+        })
+        self.assertTrue(saved["gmail"]["configured"])
 
         await self.app.update_config({"action": "test_gmail"})
         self.assertEqual(len(self.app.gardener.gmail.sent), 1)

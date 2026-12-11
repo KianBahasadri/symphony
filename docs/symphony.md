@@ -353,16 +353,15 @@ coordinator turn:
   - Clear, small `Bug`-labeled issues (estimate `<= 2`, non-sensitive) can be planned and
     moved directly to `Todo` for Tier 1.
   - Issues with one blocking question or stale vague issues (`>= staleDays`, default 3
-    days) can be emailed via `symphony.send_email` (Gmail REST API over HTTPS `443`,
-    connected via browser Google OAuth + PKCE at `GET /api/gmail/oauth/callback` using an
-    imported Google OAuth JSON or `GMAIL_OAUTH_CLIENT_ID`/`GMAIL_OAUTH_CLIENT_SECRET`
-    env vars, saved privately at `home/.gemini/antigravity-cli/symphony-gmail.json` mode
-    `0600`, daily cap enforced in Python).
-  - Authenticated Gmail replies (verified via Google's `SENT` label on tracked
-    `email_threads`, ignoring Symphony's `X-Symphony-Gardener: outbound` messages) are
-    forwarded visibly into that repository's coordinator chat so the coordinator acts on
-    them directly. Active nudges/reply turns pause `GET /idle` so `symphony-updater` waits
-    cleanly.
+    days) can be emailed via `symphony.send_email` (Gmail `SMTP_SSL` `465` + `IMAP4_SSL`
+    `993` using a Google App Password from `myaccount.google.com/apppasswords`, verified
+    on save and stored privately at `home/.gemini/antigravity-cli/symphony-gmail.json`
+    mode `0600`, daily cap enforced in Python).
+  - Authenticated Gmail replies (read exclusively from the account's `\Sent` mailbox over
+    IMAPS on tracked `email_threads`, ignoring Symphony's `X-Symphony-Gardener: outbound`
+    messages) are forwarded visibly into that repository's coordinator chat so the
+    coordinator acts on them directly. Active nudges/reply turns pause `GET /idle` so
+    `symphony-updater` waits cleanly.
 - **Appearance:** Persists **Chat timestamps** (showing message timestamps in
   the chat pane) and **Theme** (`system`, `light`, or `dark`) in SQLite
   `settings` via `POST /api/config` (`action: "set_appearance"`).
@@ -619,8 +618,8 @@ the pressed button again to reverse the choice. Holding the release disables
 resets when the pending release clears or Symphony restarts.
 
 Kubernetes NetworkPolicy enforces default-deny in the namespace, allowing the
-Symphony pod DNS, public TCP 443 egress, Kubernetes API egress on
-`10.43.0.1:443` and tailnet TCP `6443`, port 8081 ingress from
+Symphony pod DNS, public TCP 443/465/993 egress (HTTPS, SMTPS, IMAPS), Kubernetes API
+egress on `10.43.0.1:443` and tailnet TCP `6443`, port 8081 ingress from
 `symphony-updater` and Guaranine Prometheus (`monitoring` namespace, scraping
 `GET /metrics` in Prometheus 0.0.4 format including
 `symphony_worker_escalations_total{repo,trigger}`,
