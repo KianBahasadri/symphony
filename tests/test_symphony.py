@@ -489,8 +489,11 @@ class SymphonyTests(unittest.IsolatedAsyncioTestCase):
 
     def app(self, runner=None):
         runner = runner or self.runner
-        with patch.dict(os.environ, {"LINEAR_API_KEY": "fixture"}), \
-             patch("symphony.__main__.Runner", return_value=runner):
+        with patch.dict(os.environ, {
+            "LINEAR_API_KEY": "fixture",
+            "LINEAR_OAUTH_CLIENT_ID": "",
+            "LINEAR_OAUTH_CLIENT_SECRET": "",
+        }), patch("symphony.__main__.Runner", return_value=runner):
             return Symphony(self.root)
 
     def queue_linear_todo(self, identifier=ISSUE, *, repo=REPO, project="project",
@@ -5623,6 +5626,8 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
         self.home.mkdir()
         self.env_patch = patch.dict(os.environ, {
             "LINEAR_API_KEY": "lin-intake-token",
+            "LINEAR_OAUTH_CLIENT_ID": "",
+            "LINEAR_OAUTH_CLIENT_SECRET": "",
             "OPENCODE_GO_API_KEY": "go-intake-token",
             "HOME": str(self.home),
         })

@@ -15,7 +15,7 @@ from pygments.formatters import HtmlFormatter
 from pygments.lexers import get_lexer_by_name
 from pygments.util import ClassNotFound
 
-from .services import ISSUE_ID
+from .services import ISSUE_ID, linear_auth_header
 from .execution import redact
 
 
@@ -317,7 +317,7 @@ def open_asset(token, url, byte_range=None):
     if (parsed.scheme != "https" or parsed.hostname != "uploads.linear.app"
             or parsed.username or parsed.password or parsed.port not in {None, 443}):
         raise ValueError("Expected a Linear upload URL.")
-    headers = {"Authorization": token}
+    headers = {"Authorization": linear_auth_header(token)}
     if byte_range:
         headers["Range"] = byte_range
     return build_opener(AssetRedirect()).open(Request(url, headers=headers), timeout=20)

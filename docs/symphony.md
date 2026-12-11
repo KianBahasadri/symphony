@@ -352,7 +352,18 @@ coordinator turn:
   past `staleDays`). The coordinator handles it with its normal tools (`set_plan`,
   `set_issue_state`, `send_email`, and Linear MCP):
   - Clear, small `Bug`-labeled issues (estimate `<= 2`, non-sensitive) can be planned and
-    moved directly to `Todo` for Tier 1.
+    moved directly to `Todo` for Tier 1. When a worker finishes an autonomously triaged
+    issue (no Gmail thread was opened for it), Symphony posts a Linear comment mentioning
+    the workspace owner's Linear profile URL (`actor=app` OAuth triggers a native Linear
+    notification).
+  - **Linear OAuth (`client_credentials`):** When `LINEAR_OAUTH_CLIENT_ID` and
+    `LINEAR_OAUTH_CLIENT_SECRET` are set in `secret/symphony-api` (via
+    `set-linear-oauth.sh`), Symphony automatically mints and renews 30-day `lin_oauth_`
+    Bearer tokens from `https://api.linear.app/oauth/token` (`scope=read write`) for its
+    GraphQL client, Linear upload proxy, coordinator `linear` MCP server, and voice
+    intake—acting natively as the **Symphony** Linear app instead of impersonating a
+    personal `LINEAR_API_KEY`. Both OAuth credentials are stripped from coordinator and
+    worker subprocesses and redacted from logs.
   - Issues with one blocking question or stale vague issues (`>= staleDays`, default 3
     days) can be emailed via `symphony.send_email` (Gmail `SMTP_SSL` `465` + `IMAP4_SSL`
     `993` using a Google App Password from `myaccount.google.com/apppasswords`, verified

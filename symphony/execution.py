@@ -17,7 +17,8 @@ FAILURE_CONCLUSIONS = {
     "action_required", "cancelled", "failure", "skipped", "stale", "startup_failure", "timed_out",
 }
 SECRET_NAMES = {
-    "GITHUB_TOKEN", "GH_TOKEN", "LINEAR_API_KEY", "OPENAI_API_KEY", "OPENCODE_GO_API_KEY",
+    "GITHUB_TOKEN", "GH_TOKEN", "LINEAR_API_KEY", "LINEAR_OAUTH_CLIENT_ID", "LINEAR_OAUTH_CLIENT_SECRET",
+    "OPENAI_API_KEY", "OPENCODE_GO_API_KEY",
     "LINEAR_WEBHOOK_SECRET", "LINEAR_WEBHOOK_PATH_TOKEN", "SYMPHONY_INTERNAL_TOKEN",
 }
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -25,7 +26,7 @@ DOTENV_SHELL_ESCAPES = str.maketrans({"$": "\\$", "\x60": "\\\x60"})
 _runtime_secrets = set()
 SECRET_PATTERN = re.compile(
     r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
-    r"|lin_api_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,})\b"
+    r"|lin_(?:api|oauth|oa)_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,})\b"
 )
 LOG_BYTES = 24000
 CHECKS_BYTES = 8000

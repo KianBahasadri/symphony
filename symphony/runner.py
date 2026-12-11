@@ -66,7 +66,8 @@ WORKER_CONFIG = {
     },
 }
 WORKER_STRIPPED_ENV_VARS = frozenset({
-    "GITHUB_TOKEN", "GH_TOKEN", "LINEAR_API_KEY", "OPENAI_API_KEY",
+    "GITHUB_TOKEN", "GH_TOKEN", "LINEAR_API_KEY",
+    "LINEAR_OAUTH_CLIENT_ID", "LINEAR_OAUTH_CLIENT_SECRET", "OPENAI_API_KEY",
     "CODEX_HOME", "OPENCODE_GO_API_KEY", "LINEAR_WEBHOOK_SECRET",
     "LINEAR_WEBHOOK_PATH_TOKEN", "SYMPHONY_INTERNAL_TOKEN",
     "SYMPHONY_INTERNAL_URL", "SYMPHONY_TURN_ID", "KUBECONFIG", "POD_NAMESPACE",
@@ -192,7 +193,8 @@ CREATE TABLE IF NOT EXISTS triage_nudges (
     repo TEXT NOT NULL,
     issue_updated TEXT NOT NULL DEFAULT '',
     eligible_after REAL NOT NULL DEFAULT 0,
-    nudged_at REAL NOT NULL
+    nudged_at REAL NOT NULL,
+    notified INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS email_threads (
     thread_id TEXT PRIMARY KEY,
@@ -586,6 +588,7 @@ class Runner:
         self.directory = directory
         self.linear = linear
         self.escalator = escalator
+        self.on_issue_done = None
         self.coordinator_secret_names = set()
         install_agent_instructions(directory)
         self.db = sqlite3.connect(directory / "symphony.sqlite3")
@@ -647,6 +650,9 @@ class Runner:
                     ("repo", "TEXT NOT NULL DEFAULT ''"),
                     ("meta", "TEXT NOT NULL DEFAULT '{}'"),
                     ("created_at", "REAL"),
+                )),
+                ("triage_nudges", (
+                    ("notified", "INTEGER NOT NULL DEFAULT 0"),
                 )),
             ):
                 existing = {row["name"] for row in self.db.execute(f"PRAGMA table_info({table})")}
@@ -2677,6 +2683,10 @@ class Runner:
             self.record_execution(issue, "completion", started=time.time(), ended=time.time(), detail=detail)
         self.change(issue, phase="done", detail=detail, event=detail, supersede=True, notify=False,
                     **({"branch": "", "preview_revision": ""} if row["preview"] else {}))
+        if callable(self.on_issue_done):
+            self.job(self.on_issue_done(
+                issue, repo=row["repo"], tier_label=tier_label, revision=row.get("revision") or "",
+            ))
         self.wake.set()
 
     async def recover_publish(self, issue):

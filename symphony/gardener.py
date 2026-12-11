@@ -776,6 +776,42 @@ class BacklogGardener:
                     self._set_active_issue(issue_id or thread_id, False)
         return {"status": "ok", "processed": processed}
 
+    async def notify_autonomous_completion(self, issue_id, *, repo="", tier_label="Tier 1", revision=""):
+        """Mention the workspace owner in a Linear comment when an idle-triaged issue finishes without email."""
+        nudge_rows = self.runner.rows(
+            "SELECT repo, notified FROM triage_nudges WHERE issue=?", (issue_id,),
+        )
+        if not nudge_rows or nudge_rows[0]["notified"]:
+            return False
+        if self.runner.rows("SELECT 1 FROM email_threads WHERE issue=? LIMIT 1", (issue_id,)):
+            return False
+        with self.runner.db:
+            self.runner.db.execute("UPDATE triage_nudges SET notified=1 WHERE issue=?", (issue_id,))
+        target_repo = repo or nudge_rows[0]["repo"]
+        try:
+            async with asyncio.timeout(25):
+                live = await self.linear.issue(issue_id)
+                owner_url = await self.linear.owner_profile_url()
+                prefix = f"{owner_url} " if owner_url else ""
+                lines = [
+                    f"{prefix}Completed this issue autonomously via Idle Backlog Triage ({tier_label}).",
+                    "",
+                    f"- Repository: `{target_repo}`",
+                ]
+                if revision:
+                    lines.append(f"- Commit: `{revision[:12]}`")
+                await self.linear.comment(live["id"], "\n".join(lines))
+            if target_repo:
+                self.runner.chat(
+                    "system",
+                    f"Posted Linear completion mention for autonomous fix {issue_id} ({tier_label}).",
+                    repo=target_repo,
+                )
+            return True
+        except (OSError, RuntimeError, TimeoutError, ValueError) as error:
+            self.last_error = redact(str(error))[:400]
+            return False
+
     async def loop(self):
         while True:
             self._wake.clear()

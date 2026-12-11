@@ -312,7 +312,11 @@ def web_version():
 
 class Symphony:
     def __init__(self, root):
-        self.linear = Linear(os.environ["LINEAR_API_KEY"])
+        self.linear = Linear(
+            os.environ.get("LINEAR_API_KEY", ""),
+            client_id=os.environ.get("LINEAR_OAUTH_CLIENT_ID", ""),
+            client_secret=os.environ.get("LINEAR_OAUTH_CLIENT_SECRET", ""),
+        )
         self.internal_token = secrets.token_hex(32)
         self.runner = Runner(root, self.linear)
         self.coordinator = Antigravity(
@@ -320,6 +324,7 @@ class Symphony:
             self.tool,
             alert_repo=self.resolve_repo,
             internal_token=self.internal_token,
+            linear_token=self.linear.bearer_token if self.linear.uses_oauth else None,
         )
         self.runner.escalator = self.coordinator
         self.repo_queues = {}
@@ -350,9 +355,10 @@ class Symphony:
         self.updates = UpdateChecker()
         self.update_override = None
         self.version = web_version()
-        self.intake = IntakeService(root, self.runner, lambda: self.linear.token)
+        self.intake = IntakeService(root, self.runner, self.linear.bearer_token)
         self.active_intakes = 0
         self.gardener = BacklogGardener(self)
+        self.runner.on_issue_done = self.gardener.notify_autonomous_completion
 
     async def refresh_projects(self):
         async with self.projects_lock:

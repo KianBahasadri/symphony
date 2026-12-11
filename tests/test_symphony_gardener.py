@@ -21,6 +21,7 @@ from symphony.gardener import (
     strip_quoted_reply,
 )
 from symphony.runner import Runner
+from symphony.services import Linear, linear_auth_header
 
 
 REPO = "owner/project"
@@ -52,6 +53,18 @@ class FakeLinear:
         self.issues = {}
         self.updated = []
         self.state_changes = []
+        self.comments = []
+        self.owner_url = "https://linear.app/kian/profiles/kian"
+
+    def bearer_token(self, *, force_refresh=False):
+        return self.token
+
+    async def owner_profile_url(self):
+        return self.owner_url
+
+    async def comment(self, issue_id, body):
+        self.comments.append((issue_id, body))
+        return {"id": f"cmt-{len(self.comments)}"}
 
     def add_issue(
         self, identifier, *, title="Fixture issue", description="Details",
@@ -299,8 +312,12 @@ class IdleNudgeAndEmailTests(unittest.IsolatedAsyncioTestCase):
         self.repo_path.mkdir(parents=True)
         (self.repo_path / "README.md").write_text("Fixture repo\n")
 
-        with patch.dict(os.environ, {"LINEAR_API_KEY": "fixture", "HOME": str(self.home)}), \
-             patch("symphony.__main__.Runner", return_value=self.runner):
+        with patch.dict(os.environ, {
+            "LINEAR_API_KEY": "fixture",
+            "LINEAR_OAUTH_CLIENT_ID": "",
+            "LINEAR_OAUTH_CLIENT_SECRET": "",
+            "HOME": str(self.home),
+        }), patch("symphony.__main__.Runner", return_value=self.runner):
             self.app = Symphony(self.root)
         self.app.linear = self.linear
         self.app.gardener.linear = self.linear
@@ -516,6 +533,73 @@ class IdleNudgeAndEmailTests(unittest.IsolatedAsyncioTestCase):
 
         cleared = await self.app.update_config({"action": "clear_gmail_credentials"})
         self.assertFalse(cleared["gmail"]["configured"])
+
+    async def test_linear_oauth_client_credentials_owner_profile_and_autonomous_completion_comment(self):
+        fetched = []
+
+        def fake_fetch(cid, csec):
+            fetched.append((cid, csec))
+            n = len(fetched)
+            return f"lin_oauth_{n}{'x' * 24}", 2592000
+
+        gql_calls = []
+
+        def fake_request_json(url, headers, payload=None):
+            gql_calls.append((url, headers, payload))
+            query = (payload or {}).get("query") or ""
+            if len(gql_calls) == 1:
+                raise RuntimeError("Linear HTTP 401: expired")
+            if "users(" in query:
+                return {"data": {"users": {"nodes": [
+                    {"url": "https://linear.app/ws/profiles/symphony", "active": True, "admin": False, "app": True},
+                    {"url": "https://linear.app/ws/profiles/kian", "active": True, "admin": True, "app": False},
+                ]}}}
+            if "commentCreate" in query:
+                return {"data": {"commentCreate": {"success": True, "comment": {"id": "cmt-1"}}}}
+            raise AssertionError(f"Unexpected query: {query}")
+
+        with patch("symphony.services._fetch_linear_oauth_token", side_effect=fake_fetch), \
+             patch("symphony.services.request_json", side_effect=fake_request_json):
+            client = Linear(client_id="cid-123", client_secret="csec-super-secret-value")
+            self.assertTrue(client.uses_oauth)
+            # First call hits 401 -> automatically force-refreshes token and retries once.
+            owner_url = await client.owner_profile_url()
+            self.assertEqual(owner_url, "https://linear.app/ws/profiles/kian")
+            self.assertEqual(len(fetched), 2)
+            self.assertEqual(gql_calls[-1][1]["Authorization"], f"Bearer lin_oauth_2{'x' * 24}")
+            self.assertEqual(linear_auth_header(f"lin_oauth_2{'x' * 24}"), f"Bearer lin_oauth_2{'x' * 24}")
+            self.assertEqual(linear_auth_header("lin_api_123"), "lin_api_123")
+            self.assertNotIn("csec-super-secret-value", redact("leak csec-super-secret-value"))
+            self.assertNotIn(f"lin_oauth_2{'x' * 24}", redact(f"leak lin_oauth_2{'x' * 24}"))
+            cmt = await client.comment("issue-uuid-1", "Done!")
+            self.assertEqual(cmt["id"], "cmt-1")
+
+        # Autonomous completion comment: fires for nudged issue with NO email thread, and dedups.
+        auto_issue = self.linear.add_issue("KIAN-250", title="Fix tiny bug", labels=("Bug",), estimate=1)
+        self.app.gardener._record_nudge("KIAN-250", REPO, auto_issue["updatedAt"])
+        self.assertTrue(await self.app.gardener.notify_autonomous_completion(
+            "KIAN-250", repo=REPO, tier_label="Tier 1", revision="abcdef1234567890",
+        ))
+        self.assertEqual(len(self.linear.comments), 1)
+        self.assertEqual(self.linear.comments[0][0], "lin-KIAN-250")
+        self.assertIn("https://linear.app/kian/profiles/kian", self.linear.comments[0][1])
+        self.assertIn("Tier 1", self.linear.comments[0][1])
+        self.assertIn("abcdef123456", self.linear.comments[0][1])
+        # Second call is deduplicated.
+        self.assertFalse(await self.app.gardener.notify_autonomous_completion("KIAN-250", repo=REPO))
+
+        # Issue that went through Gmail approval is NOT treated as autonomous without Kian.
+        emailed = self.linear.add_issue("KIAN-251", title="Emailed issue", labels=("Feature",), estimate=2)
+        self.app.gardener._record_nudge("KIAN-251", REPO, emailed["updatedAt"])
+        await self.app.tool("send_email", {
+            "repo": REPO, "issue_id": "KIAN-251", "subject": "Plan", "body": "Looks good?",
+        })
+        self.assertFalse(await self.app.gardener.notify_autonomous_completion("KIAN-251", repo=REPO))
+
+        # Manually dispatched issue (not in triage_nudges) does NOT trigger autonomous comment.
+        self.linear.add_issue("KIAN-252", title="Manual issue", labels=("Bug",), estimate=1)
+        self.assertFalse(await self.app.gardener.notify_autonomous_completion("KIAN-252", repo=REPO))
+        self.assertEqual(len(self.linear.comments), 1)
 
 
 if __name__ == "__main__":

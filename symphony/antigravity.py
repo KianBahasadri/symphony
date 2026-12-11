@@ -32,7 +32,8 @@ from .runner import BusyError, ESCALATION_TIMEOUT_SECONDS, SKILL_ROOT, WORKER_SK
 LINEAR_MCP_URL = "https://mcp.linear.app/mcp"
 PROTECTED_ENV = {
     "HOME", "PATH", "PYTHONPATH", "SYMPHONY_INTERNAL_TOKEN", "SYMPHONY_INTERNAL_URL",
-    "SYMPHONY_TURN_ID", "KUBECONFIG", "POD_NAMESPACE", "LINEAR_API_KEY", "GITHUB_TOKEN", "GH_TOKEN",
+    "SYMPHONY_TURN_ID", "KUBECONFIG", "POD_NAMESPACE", "LINEAR_API_KEY",
+    "LINEAR_OAUTH_CLIENT_ID", "LINEAR_OAUTH_CLIENT_SECRET", "GITHUB_TOKEN", "GH_TOKEN",
 }
 KUBECTL_APPROVAL_SECONDS = 300
 KUBECTL_COMMAND_SECONDS = 60
@@ -130,7 +131,7 @@ How Symphony executes work:
 - Always use symphony.set_issue_state for workflow state transitions and symphony.create_issue for creating enrolled Backlog issues. create_issue enforces the priority/estimate checks and refreshes immediately; only create in Todo when the user asks, because Todo dispatches a Tier 1 worker automatically.
 - When Symphony sends an [Idle Backlog Check] or [Gmail Reply Received] message in chat, inspect the repository read-only and handle it with your normal tools (`set_plan`, `set_issue_state`, `send_email`, and Linear MCP). Use `symphony.send_email` to email Kian or reply on an existing Gmail thread.
 - Use the official `linear` MCP server for everything else in Linear: reading and searching issues, projects, milestones, labels, comments, relations, and editing issue fields.
-- For mutations the Linear MCP server does not expose (such as updating or deleting a project external link via entityExternalLinkUpdate), fall back to https://api.linear.app/graphql with $LINEAR_API_KEY. Never print or log the token.
+- For mutations the Linear MCP server does not expose (such as updating or deleting a project external link via entityExternalLinkUpdate), fall back to https://api.linear.app/graphql with Authorization: Bearer $LINEAR_API_KEY (or $LINEAR_API_KEY for lin_api_ keys). Never print or log the token.
 - Use worker_status and retry_task to inspect or re-queue tasks, render_diagram to show Mermaid diagrams in the UI panel, and list_repo_buttons / set_repo_button / delete_repo_button when asked to manage quick prompt buttons.
 - Use the symphony.kubectl tool for Kubernetes operations. Every command waits for user approval. Pass inline manifests via stdin with -f - and include the reason for the request.
 - When a project genuinely requires a Debian-only system package that cannot be run ephemerally in user space via `uv`, `pnpm`, or `pixi`, you may autonomously create a `Symphony` `Todo` issue via `symphony.create_issue` to add it to `symphony/Dockerfile` with a build-time smoke test so CI validates it before rollout.
@@ -263,6 +264,8 @@ CODE_ASSIST_ENDPOINT = "https://daily-cloudcode-pa.googleapis.com/v1internal:"
 CODE_ASSIST_UA = "antigravity/cli/1.5.16"
 STRIP_COMMON_ENV = {
     "OPENAI_API_KEY",
+    "LINEAR_OAUTH_CLIENT_ID",
+    "LINEAR_OAUTH_CLIENT_SECRET",
     "LINEAR_WEBHOOK_SECRET",
     "LINEAR_WEBHOOK_PATH_TOKEN",
     "OPENCODE_GO_API_KEY",
@@ -791,10 +794,11 @@ def _retry_notice_text(payload):
 class Antigravity:
     def __init__(self, runner, tool, alert_repo=None, *, home_dir=None, internal_token="",
                  internal_url="http://127.0.0.1:8080/internal/tool", agy_bin="agy",
-                 kubectl_approval_seconds=KUBECTL_APPROVAL_SECONDS):
+                 kubectl_approval_seconds=KUBECTL_APPROVAL_SECONDS, linear_token=None):
         self.runner = runner
         self.tool = tool
         self.alert_repo = alert_repo
+        self.linear_token = linear_token
         self.home_dir = Path(home_dir) if home_dir else Path.home()
         self.internal_token = internal_token
         self.internal_url = internal_url
@@ -1337,6 +1341,9 @@ class Antigravity:
             env.update(self.coordinator_secrets)
             if env.get("GITHUB_TOKEN"):
                 env["GH_TOKEN"] = env["GITHUB_TOKEN"]
+            linear_key = self._resolve_linear_token()
+            if linear_key:
+                env["LINEAR_API_KEY"] = linear_key
             if self.internal_token:
                 env["SYMPHONY_INTERNAL_TOKEN"] = self.internal_token
                 env["SYMPHONY_INTERNAL_URL"] = self.internal_url
@@ -1346,6 +1353,14 @@ class Antigravity:
             if pkg_root not in parts:
                 env["PYTHONPATH"] = os.pathsep.join([pkg_root, *parts])
         return env
+
+    def _resolve_linear_token(self):
+        if callable(self.linear_token):
+            with suppress(OSError, RuntimeError, TimeoutError, ValueError):
+                token = str(self.linear_token() or "").strip()
+                if token:
+                    return token
+        return os.environ.get("LINEAR_API_KEY", "").strip()
 
     def install_mcp_config(self):
         path = self.mcp_config_path
@@ -1357,7 +1372,7 @@ class Antigravity:
             "args": ["-m", "symphony.mcp_bridge"],
             "timeoutSeconds": KUBECTL_BRIDGE_SECONDS + 15,
         }
-        linear_key = os.environ.get("LINEAR_API_KEY", "").strip()
+        linear_key = self._resolve_linear_token()
         if linear_key:
             servers["linear"] = {
                 "serverUrl": LINEAR_MCP_URL,

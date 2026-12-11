@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import re
 import signal
+from threading import Lock
+import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -18,6 +20,9 @@ import yaml
 
 ISSUE_ID = re.compile(r"[A-Z][A-Z0-9]*-[0-9]+\Z")
 CLOSED_STATES = {"completed", "canceled", "duplicate"}
+LINEAR_OAUTH_TOKEN_URL = "https://api.linear.app/oauth/token"
+LINEAR_OAUTH_SCOPE = "read write"
+LINEAR_OAUTH_RENEW_BUFFER = 3600
 REPO_URL = re.compile(r"https://github\.com/([A-Za-z0-9_-]+/[A-Za-z0-9_.-]+)(?=/?(?:[\s>)\],;]|$))", re.I)
 PLAN_HEADING = re.compile(r"^ {0,3}##[ \t]+Proposed Plan[ \t]*#*[ \t]*$")
 HEADING = re.compile(r"^ {0,3}#{1,2}[ \t]+\S")
@@ -216,20 +221,129 @@ def _next_cursor(connection, singular, seen=None):
     return cursor
 
 
+def linear_auth_header(token):
+    clean = str(token or "").strip()
+    if clean.startswith(("lin_oauth_", "lin_oa_")):
+        return f"Bearer {clean}"
+    return clean
+
+
+def _fetch_linear_oauth_token(client_id, client_secret):
+    body = urlencode({
+        "grant_type": "client_credentials",
+        "client_id": client_id,
+        "client_secret": client_secret,
+        "scope": LINEAR_OAUTH_SCOPE,
+    }).encode("utf-8")
+    request = Request(
+        LINEAR_OAUTH_TOKEN_URL,
+        data=body,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=20) as response:
+            payload = json.load(response)
+    except HTTPError as error:
+        raise RuntimeError(f"Linear OAuth token request returned HTTP {error.code}") from None
+    except URLError as error:
+        raise RuntimeError(f"Cannot reach Linear OAuth endpoint: {error.reason}") from None
+    token = str(payload.get("access_token") or "").strip()
+    if not token:
+        raise RuntimeError("Linear OAuth did not return an access token.")
+    try:
+        expires_in = int(payload.get("expires_in") or 86400)
+    except (TypeError, ValueError):
+        expires_in = 86400
+    return token, max(300, expires_in)
+
+
 class Linear:
-    def __init__(self, token):
-        self.token = token
+    def __init__(self, token="", *, client_id="", client_secret=""):
+        self._static_token = str(token or "").strip()
+        self.client_id = str(client_id or "").strip()
+        self.client_secret = str(client_secret or "").strip()
+        self._oauth_token = ""
+        self._oauth_expires_at = 0.0
+        self._token_lock = Lock()
+        self._owner_profile_url = None
+        if not (self._static_token or (self.client_id and self.client_secret)):
+            raise ValueError("Configure LINEAR_OAUTH_CLIENT_ID + LINEAR_OAUTH_CLIENT_SECRET or LINEAR_API_KEY.")
+
+    @property
+    def uses_oauth(self):
+        return bool(self.client_id and self.client_secret)
+
+    def bearer_token(self, *, force_refresh=False):
+        if not self.uses_oauth:
+            return self._static_token
+        with self._token_lock:
+            now = time.time()
+            if not force_refresh and self._oauth_token and now < self._oauth_expires_at - LINEAR_OAUTH_RENEW_BUFFER:
+                return self._oauth_token
+            token, expires_in = _fetch_linear_oauth_token(self.client_id, self.client_secret)
+            self._oauth_token = token
+            self._oauth_expires_at = now + expires_in
+            from .execution import register_secrets
+            register_secrets([self.client_secret, token])
+            return token
+
+    @property
+    def token(self):
+        return self.bearer_token()
 
     async def query(self, query, **variables):
-        response = await asyncio.to_thread(
-            request_json,
-            "https://api.linear.app/graphql",
-            {"Authorization": self.token, "Content-Type": "application/json"},
-            {"query": query, "variables": variables},
-        )
+        for attempt in range(2):
+            token = await asyncio.to_thread(self.bearer_token, force_refresh=attempt > 0)
+            try:
+                response = await asyncio.to_thread(
+                    request_json,
+                    "https://api.linear.app/graphql",
+                    {"Authorization": linear_auth_header(token), "Content-Type": "application/json"},
+                    {"query": query, "variables": variables},
+                )
+                break
+            except RuntimeError as error:
+                if attempt == 0 and self.uses_oauth and "HTTP 401" in str(error):
+                    continue
+                raise
         if response.get("errors"):
             raise RuntimeError("Linear: " + "; ".join(error["message"] for error in response["errors"]))
         return response["data"]
+
+    async def owner_profile_url(self):
+        if self._owner_profile_url is not None:
+            return self._owner_profile_url
+        data = await self.query("""query {
+            users(first: 25) {
+                nodes { url active admin app }
+            }
+        }""")
+        nodes = _connection_nodes((data or {}).get("users"), "users")
+        humans = [u for u in nodes if u.get("active") and not u.get("app") and isinstance(u.get("url"), str) and u["url"]]
+        admins = [u for u in humans if u.get("admin")]
+        chosen = (admins or humans or [{}])[0]
+        self._owner_profile_url = str(chosen.get("url") or "").strip()
+        return self._owner_profile_url
+
+    async def comment(self, issue_id, body):
+        text = str(body or "").strip()
+        if not issue_id or not text:
+            raise ValueError("Comment requires issue_id and non-empty body.")
+        data = await self.query(
+            """mutation($issueId: String!, $body: String!) {
+                commentCreate(input: { issueId: $issueId, body: $body }) {
+                    success
+                    comment { id }
+                }
+            }""",
+            issueId=issue_id,
+            body=text,
+        )
+        result = (data or {}).get("commentCreate")
+        if not isinstance(result, dict) or result.get("success") is not True:
+            raise RuntimeError("Linear rejected the comment.")
+        return result.get("comment") or {}
 
     async def projects(self):
         repos = {}
