@@ -354,8 +354,10 @@ coordinator turn:
     moved directly to `Todo` for Tier 1.
   - Issues with one blocking question or stale vague issues (`>= staleDays`, default 3
     days) can be emailed via `symphony.send_email` (Gmail REST API over HTTPS `443`,
-    credentials stored at `home/.gemini/antigravity-cli/symphony-gmail.json` mode `0600`,
-    daily cap enforced in Python).
+    connected via browser Google OAuth + PKCE at `GET /api/gmail/oauth/callback` using an
+    imported Google OAuth JSON or `GMAIL_OAUTH_CLIENT_ID`/`GMAIL_OAUTH_CLIENT_SECRET`
+    env vars, saved privately at `home/.gemini/antigravity-cli/symphony-gmail.json` mode
+    `0600`, daily cap enforced in Python).
   - Authenticated Gmail replies (verified via Google's `SENT` label on tracked
     `email_threads`, ignoring Symphony's `X-Symphony-Gardener: outbound` messages) are
     forwarded visibly into that repository's coordinator chat so the coordinator acts on

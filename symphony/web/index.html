@@ -281,7 +281,7 @@
             <input id="config-appearance-timestamps" type="checkbox">
             <span>Show timestamps in chat messages</span>
           </label>
-          <label class="config-controls" for="config-appearance-theme">
+          <label class="config-row" for="config-appearance-theme">
             <span>Theme</span>
             <select id="config-appearance-theme" aria-label="Theme">
               <option value="system">System</option>
@@ -289,7 +289,7 @@
               <option value="dark">Dark</option>
             </select>
           </label>
-          <label class="config-controls" for="config-appearance-syntax-theme">
+          <label class="config-row" for="config-appearance-syntax-theme">
             <span>Code syntax theme</span>
             <select id="config-appearance-syntax-theme">
               <option value="neutral">Neutral</option>
@@ -304,15 +304,15 @@
         <h2 id="config-worker-models-heading">Models</h2>
         <p class="muted config-note">Coordinator handles planning and triage; Tier 1 handles routine coding; Tier 2 handles escalation and difficult debugging.</p>
         <div class="config-appearance-grid">
-          <label class="config-controls" for="config-worker-coordinator">
+          <label class="config-row" for="config-worker-coordinator">
             <span>Coordinator (Planning &amp; Triage)</span>
             <select id="config-worker-coordinator" aria-label="Coordinator model" disabled></select>
           </label>
-          <label class="config-controls" for="config-worker-tier1">
+          <label class="config-row" for="config-worker-tier1">
             <span>Tier 1 (Coding)</span>
             <select id="config-worker-tier1" aria-label="Tier 1 worker model" disabled></select>
           </label>
-          <label class="config-controls" for="config-worker-tier2">
+          <label class="config-row" for="config-worker-tier2">
             <span>Tier 2 (Debugging &amp; Escalation)</span>
             <select id="config-worker-tier2" aria-label="Tier 2 worker model" disabled></select>
           </label>
@@ -332,15 +332,15 @@
             <input id="config-gardener-autofix" type="checkbox" disabled>
             <span>Allow auto-dispatching obvious small Bugs (≤ 2 pts) to Tier 1</span>
           </label>
-          <label class="config-controls" for="config-gardener-idle-minutes">
+          <label class="config-row" for="config-gardener-idle-minutes">
             <span>Idle wait before nudging (minutes)</span>
             <input id="config-gardener-idle-minutes" type="number" min="5" max="240" value="20" disabled>
           </label>
-          <label class="config-controls" for="config-gardener-stale-days">
+          <label class="config-row" for="config-gardener-stale-days">
             <span>Days in Backlog before emailing a plan for vague issues</span>
             <input id="config-gardener-stale-days" type="number" min="1" max="30" value="3" disabled>
           </label>
-          <label class="config-controls" for="config-gardener-email-limit">
+          <label class="config-row" for="config-gardener-email-limit">
             <span>Max emails per day</span>
             <input id="config-gardener-email-limit" type="number" min="1" max="20" value="3" disabled>
           </label>
@@ -354,24 +354,26 @@
       </section>
       <section class="config-section config-provider" aria-labelledby="config-gmail-heading">
         <h2 id="config-gmail-heading">Gmail</h2>
-        <p class="muted config-note">Stored privately on the pod PVC. Lets the coordinator send emails via <code>send_email</code> over HTTPS and routes your authenticated Gmail replies back into the repo's chat.</p>
+        <p class="muted config-note">Connect Gmail with Google OAuth so the coordinator can email you via <code>send_email</code> and route your replies straight back into chat.</p>
         <p id="config-gmail-status" role="status"></p>
-        <form id="config-gmail-form" class="config-editor">
-          <label for="config-gmail-client-id">Google OAuth Client ID</label>
-          <input id="config-gmail-client-id" type="text" autocomplete="off" spellcheck="false" placeholder="...apps.googleusercontent.com">
-          <label for="config-gmail-client-secret">Google OAuth Client Secret</label>
-          <input id="config-gmail-client-secret" type="password" autocomplete="new-password" spellcheck="false" placeholder="GOCSPX-...">
-          <label for="config-gmail-refresh-token">Google OAuth Refresh Token</label>
-          <input id="config-gmail-refresh-token" type="password" autocomplete="new-password" spellcheck="false" placeholder="1//...">
-          <label for="config-gmail-recipient">Recipient email (optional, defaults to account email)</label>
-          <input id="config-gmail-recipient" type="email" autocomplete="off" spellcheck="false" placeholder="you@gmail.com">
-          <div class="editor-actions">
-            <button id="config-gmail-clear" type="button">Remove</button>
-            <button id="config-gmail-test" type="button">Send test email</button>
-            <button id="config-gmail-save" class="editor-primary" type="submit">Save Gmail</button>
+        <div class="config-controls">
+          <button id="config-gmail-connect" class="editor-primary" type="button" disabled>Connect with Google</button>
+          <button id="config-gmail-test" type="button" hidden>Send test email</button>
+          <button id="config-gmail-clear" type="button" hidden>Disconnect</button>
+        </div>
+        <details id="config-gmail-setup" class="config-gmail-setup">
+          <summary>One-time Google OAuth app setup</summary>
+          <p class="muted config-note">Add this redirect URI to a Google Cloud OAuth Web Client (<a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noreferrer">Google Cloud Credentials</a>), download its JSON, and import it once:</p>
+          <div class="config-controls">
+            <code id="config-gmail-redirect-uri" class="config-code-pill"></code>
+            <button id="config-gmail-copy-uri" type="button">Copy URI</button>
           </div>
-          <p id="config-gmail-feedback" class="config-feedback muted" role="status"></p>
-        </form>
+          <div class="config-controls">
+            <input id="config-gmail-json-file" type="file" accept=".json,application/json" hidden>
+            <button id="config-gmail-import" type="button">Import Google OAuth JSON…</button>
+          </div>
+        </details>
+        <p id="config-gmail-feedback" class="config-feedback muted" role="status"></p>
       </section>
       <section class="config-section" aria-labelledby="config-updates-heading">
         <h2 id="config-updates-heading">Updates</h2>
@@ -425,8 +427,8 @@
         <h2 id="config-antigravity-heading">Antigravity</h2>
         <p id="config-antigravity-status" role="status"></p>
         <div id="config-antigravity-details" class="config-details muted" hidden></div>
-        <label class="config-controls" id="config-antigravity-accounts-row" hidden>
-          Saved accounts
+        <label class="config-row" id="config-antigravity-accounts-row" hidden>
+          <span>Saved accounts</span>
           <select id="config-antigravity-accounts" aria-label="Active Antigravity account"></select>
         </label>
         <form id="config-antigravity-rename-form" class="config-controls" hidden>

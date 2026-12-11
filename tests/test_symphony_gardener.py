@@ -3,12 +3,14 @@
 import asyncio
 import base64
 from datetime import datetime, timedelta, timezone
+import json
 import os
 from pathlib import Path
 from stat import S_IMODE
 from tempfile import TemporaryDirectory
 import time
 import unittest
+from urllib.parse import parse_qs, urlsplit
 from unittest.mock import AsyncMock, patch
 
 from symphony.__main__ import Symphony
@@ -101,16 +103,19 @@ class FakeGmail:
     def status(self):
         return {
             "configured": self._configured,
+            "hasOAuthApp": True,
             "malformed": False,
             "email": "kian@example.test" if self._configured else "",
             "recipient": "kian@example.test" if self._configured else "",
         }
 
-    async def save_credentials(self, client_id, client_secret, refresh_token, recipient=""):
-        if not (client_id and client_secret and refresh_token):
-            raise ValueError("Enter Client ID, Client Secret, and Refresh Token.")
-        self._configured = True
+    def import_oauth_json(self, raw_json):
+        if not raw_json:
+            raise ValueError("Choose a valid Google OAuth client JSON file.")
         return self.status()
+
+    def start_oauth(self, redirect_uri):
+        return f"https://accounts.google.com/o/oauth2/v2/auth?redirect_uri={redirect_uri}"
 
     def clear_credentials(self):
         self._configured = False
@@ -148,7 +153,11 @@ class GmailClientTests(unittest.IsolatedAsyncioTestCase):
         def fake_http(url, *, method="GET", body=None, headers=None, form=False):
             calls.append((method, url, body))
             if "oauth2.googleapis.com/token" in url:
-                return {"access_token": "tok-secret-value-1234", "expires_in": 3600}
+                return {
+                    "access_token": "tok-secret-value-1234",
+                    "refresh_token": "rtok-secret-8888",
+                    "expires_in": 3600,
+                }
             if url.endswith("/profile"):
                 return {"emailAddress": "kian@example.test"}
             if url.endswith("/messages/send"):
@@ -198,8 +207,25 @@ class GmailClientTests(unittest.IsolatedAsyncioTestCase):
                 }
             raise AssertionError(f"Unexpected URL: {url}")
 
+        oauth_json = json.dumps({"web": {"client_id": "cid-1.apps.googleusercontent.com", "client_secret": "csec-secret-9999"}})
+        imported = self.client.import_oauth_json(oauth_json)
+        self.assertTrue(imported["hasOAuthApp"])
+        self.assertFalse(imported["configured"])
+        self.assertEqual(S_IMODE(self.path.stat().st_mode), 0o600)
+
+        auth_url = self.client.start_oauth("https://symphony.example.ts.net/api/gmail/oauth/callback")
+        qs = parse_qs(urlsplit(auth_url).query)
+        self.assertEqual(qs["client_id"], ["cid-1.apps.googleusercontent.com"])
+        self.assertEqual(qs["code_challenge_method"], ["S256"])
+        state = qs["state"][0]
+
         with patch.object(self.client, "_http_json_sync", side_effect=fake_http):
-            status = await self.client.save_credentials("cid-1", "csec-secret-9999", "rtok-secret-8888")
+            with self.assertRaisesRegex(ValueError, "Invalid Gmail OAuth state"):
+                await self.client.complete_oauth("auth-code-1", "wrong-state")
+            # Start fresh after consumed/rejected state and complete cleanly.
+            auth_url = self.client.start_oauth("https://symphony.example.ts.net/api/gmail/oauth/callback")
+            state = parse_qs(urlsplit(auth_url).query)["state"][0]
+            status = await self.client.complete_oauth("auth-code-1", state)
             self.assertTrue(status["configured"])
             self.assertEqual(status["email"], "kian@example.test")
             self.assertEqual(S_IMODE(self.path.stat().st_mode), 0o600)
@@ -218,8 +244,13 @@ class GmailClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(reply["body"], "Yeah option A sounds good, go ahead!")
 
         self.assertEqual(strip_quoted_reply("Yes!\n> quoted\n--\nsig"), "Yes!")
-        cleared = self.client.clear_credentials()
-        self.assertFalse(cleared["configured"])
+        # First clear disconnects account while keeping OAuth app ready for 1-click reconnect.
+        disconnected = self.client.clear_credentials()
+        self.assertFalse(disconnected["configured"])
+        self.assertTrue(disconnected["hasOAuthApp"])
+        # Second clear removes the imported OAuth app file completely.
+        removed = self.client.clear_credentials()
+        self.assertFalse(removed["hasOAuthApp"])
         self.assertFalse(self.path.exists())
 
 
@@ -403,6 +434,12 @@ class IdleNudgeAndEmailTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cfg["gardener"]["staleDays"], 5)
         self.assertEqual(cfg["gardener"]["idleMinutes"], 30)
         self.assertFalse(cfg["gardener"]["autoFixBugs"])
+
+        started = await self.app.update_config(
+            {"action": "gmail_oauth_start"}, origin="https://symphony.example.ts.net",
+        )
+        self.assertIn("https://accounts.google.com/o/oauth2/v2/auth", started["oauthUrl"])
+        self.assertIn("/api/gmail/oauth/callback", started["oauthUrl"])
 
         await self.app.update_config({"action": "test_gmail"})
         self.assertEqual(len(self.app.gardener.gmail.sent), 1)

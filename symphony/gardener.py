@@ -7,8 +7,12 @@ from datetime import datetime, timezone
 from email.message import EmailMessage
 from email.utils import parseaddr
 import html
+import hashlib
+import hmac
 import json
+import os
 import re
+import secrets
 from stat import S_ISREG
 import time
 from urllib.error import HTTPError, URLError
@@ -21,8 +25,11 @@ from .runner import open_blockers
 from .services import CLOSED_STATES, ISSUE_ID
 
 
+GMAIL_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GMAIL_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1/users/me"
+GMAIL_OAUTH_SCOPE = "https://www.googleapis.com/auth/gmail.modify"
+GMAIL_OAUTH_TTL_SECONDS = 600
 GMAIL_HTTP_TIMEOUT = 15
 GMAIL_CONFIG_NAME = "symphony-gmail.json"
 SYMPHONY_ORIGIN_HEADER = "X-Symphony-Gardener"
@@ -135,12 +142,13 @@ def _header_map(payload):
 
 
 class GmailClient:
-    """Minimal stdlib Gmail REST API client over HTTPS 443 using a private OAuth refresh token."""
+    """Minimal stdlib Gmail REST API client over HTTPS 443 using browser OAuth (PKCE)."""
 
     def __init__(self, config_path):
         self.config_path = config_path
         self._access_token = ""
         self._expires_at = 0.0
+        self._pending_oauth = None
         self._register_saved_secrets()
 
     def _read_raw(self):
@@ -162,7 +170,27 @@ class GmailClient:
             return None, True
         return data, False
 
+    def _env_oauth_app(self):
+        cid = str(os.environ.get("GMAIL_OAUTH_CLIENT_ID") or "").strip()
+        csec = str(os.environ.get("GMAIL_OAUTH_CLIENT_SECRET") or "").strip()
+        if cid and csec:
+            register_secrets([csec])
+            return cid, csec
+        return "", ""
+
+    def _oauth_app(self):
+        env_cid, env_csec = self._env_oauth_app()
+        if env_cid and env_csec:
+            return env_cid, env_csec
+        data, malformed = self._read_raw()
+        if malformed or not data:
+            return "", ""
+        cid = str(data.get("client_id") or "").strip()
+        csec = str(data.get("client_secret") or "").strip()
+        return (cid, csec) if (cid and csec) else ("", "")
+
     def _register_saved_secrets(self):
+        self._env_oauth_app()
         data, malformed = self._read_raw()
         if malformed or not data:
             return
@@ -170,19 +198,22 @@ class GmailClient:
 
     def status(self):
         data, malformed = self._read_raw()
+        env_cid, env_csec = self._env_oauth_app()
         if malformed:
-            return {"configured": False, "malformed": True, "email": "", "recipient": ""}
-        if not data:
-            return {"configured": False, "malformed": False, "email": "", "recipient": ""}
-        configured = all(
-            isinstance(data.get(key), str) and bool(data[key].strip())
-            for key in ("client_id", "client_secret", "refresh_token")
-        )
+            return {
+                "configured": False, "hasOAuthApp": bool(env_cid and env_csec),
+                "malformed": True, "email": "", "recipient": "",
+            }
+        cid = env_cid or str((data or {}).get("client_id") or "").strip()
+        csec = env_csec or str((data or {}).get("client_secret") or "").strip()
+        rtok = str((data or {}).get("refresh_token") or "").strip()
+        has_app = bool(cid and csec)
         return {
-            "configured": configured,
+            "configured": bool(has_app and rtok),
+            "hasOAuthApp": has_app,
             "malformed": False,
-            "email": str(data.get("email") or ""),
-            "recipient": str(data.get("recipient") or data.get("email") or ""),
+            "email": str((data or {}).get("email") or ""),
+            "recipient": str((data or {}).get("recipient") or (data or {}).get("email") or ""),
         }
 
     def configured(self):
@@ -191,16 +222,15 @@ class GmailClient:
     def _credentials(self):
         data, malformed = self._read_raw()
         if malformed or not data:
-            raise RuntimeError("Gmail is not configured in Config.")
-        client_id = str(data.get("client_id") or "").strip()
-        client_secret = str(data.get("client_secret") or "").strip()
-        refresh_token = str(data.get("refresh_token") or "").strip()
-        if not (client_id and client_secret and refresh_token):
-            raise RuntimeError("Gmail OAuth credentials are incomplete.")
+            raise RuntimeError("Gmail is not connected in Config.")
+        cid, csec = self._oauth_app()
+        rtok = str(data.get("refresh_token") or "").strip()
+        if not (cid and csec and rtok):
+            raise RuntimeError("Gmail is not connected in Config.")
         return {
-            "client_id": client_id,
-            "client_secret": client_secret,
-            "refresh_token": refresh_token,
+            "client_id": cid,
+            "client_secret": csec,
+            "refresh_token": rtok,
             "email": str(data.get("email") or "").strip(),
             "recipient": str(data.get("recipient") or "").strip(),
         }
@@ -258,39 +288,128 @@ class GmailClient:
         self._expires_at = now + expires_in
         return token
 
-    async def save_credentials(self, client_id, client_secret, refresh_token, recipient=""):
-        cid = str(client_id or "").strip()
-        csec = str(client_secret or "").strip()
-        rtok = str(refresh_token or "").strip()
-        rec = str(recipient or "").strip()
-        if not cid or not csec or not rtok:
-            raise ValueError("Enter Client ID, Client Secret, and Refresh Token.")
-        if rec and not EMAIL_RE.fullmatch(rec):
-            raise ValueError("Enter a valid recipient email address.")
-        register_secrets([csec, rtok])
-        creds = {"client_id": cid, "client_secret": csec, "refresh_token": rtok, "email": "", "recipient": rec}
-        self._access_token = ""
-        self._expires_at = 0.0
-        email_addr = await asyncio.to_thread(self._verify_profile_sync, creds)
-        creds["email"] = email_addr
-        creds["recipient"] = rec or email_addr
+    def import_oauth_json(self, raw_json):
+        if not isinstance(raw_json, str) or not raw_json.strip() or len(raw_json) > 65536:
+            raise ValueError("Choose a valid Google OAuth client JSON file.")
+        try:
+            parsed = json.loads(raw_json)
+        except ValueError:
+            raise ValueError("Invalid JSON file.") from None
+        if not isinstance(parsed, dict):
+            raise ValueError("Invalid Google OAuth JSON object.")
+        section = parsed.get("web") or parsed.get("installed") or parsed
+        if not isinstance(section, dict):
+            raise ValueError("Invalid Google OAuth JSON structure.")
+        cid = str(section.get("client_id") or "").strip()
+        csec = str(section.get("client_secret") or "").strip()
+        if not cid or not csec:
+            raise ValueError("Google OAuth JSON must contain client_id and client_secret.")
+        register_secrets([csec])
+        existing, malformed = self._read_raw()
+        creds = dict(existing) if (existing and not malformed) else {}
+        creds["client_id"] = cid
+        creds["client_secret"] = csec
         write_private_text(self.config_path, json.dumps(creds, indent=2, sort_keys=True) + "\n")
         return self.status()
 
-    def _verify_profile_sync(self, creds):
-        token = self._get_access_token_sync(creds)
+    def start_oauth(self, redirect_uri):
+        cid, csec = self._oauth_app()
+        if not (cid and csec):
+            raise ValueError("Import your Google OAuth JSON first, then click Connect with Google.")
+        clean_redirect = str(redirect_uri or "").strip()
+        if not (clean_redirect.startswith("https://") or clean_redirect.startswith("http://127.0.0.1")
+                or clean_redirect.startswith("http://localhost")):
+            raise ValueError("Invalid OAuth redirect URI.")
+        state = secrets.token_urlsafe(24)
+        verifier = secrets.token_urlsafe(48)
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).decode("ascii").rstrip("=")
+        self._pending_oauth = {
+            "state": state,
+            "verifier": verifier,
+            "redirect_uri": clean_redirect,
+            "expires_at": time.time() + GMAIL_OAUTH_TTL_SECONDS,
+        }
+        params = urlencode({
+            "client_id": cid,
+            "redirect_uri": clean_redirect,
+            "response_type": "code",
+            "scope": GMAIL_OAUTH_SCOPE,
+            "access_type": "offline",
+            "prompt": "consent",
+            "include_granted_scopes": "true",
+            "state": state,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        })
+        return f"{GMAIL_AUTH_URL}?{params}"
+
+    def _complete_oauth_sync(self, code, state):
+        pending = self._pending_oauth
+        self._pending_oauth = None
+        if not pending or time.time() > pending["expires_at"]:
+            raise ValueError("Gmail sign-in session expired. Click Connect with Google again.")
+        if not isinstance(state, str) or not hmac.compare_digest(pending["state"], state):
+            raise ValueError("Invalid Gmail OAuth state token.")
+        clean_code = str(code or "").strip()
+        if not clean_code:
+            raise ValueError("Missing Google authorization code.")
+        cid, csec = self._oauth_app()
+        if not (cid and csec):
+            raise RuntimeError("Google OAuth client credentials are missing.")
+        payload = self._http_json_sync(
+            GMAIL_TOKEN_URL,
+            method="POST",
+            body={
+                "code": clean_code,
+                "client_id": cid,
+                "client_secret": csec,
+                "redirect_uri": pending["redirect_uri"],
+                "code_verifier": pending["verifier"],
+                "grant_type": "authorization_code",
+            },
+            form=True,
+        )
+        access_token = str(payload.get("access_token") or "").strip()
+        refresh_token = str(payload.get("refresh_token") or "").strip()
+        existing, malformed = self._read_raw()
+        if not refresh_token and existing and not malformed:
+            refresh_token = str(existing.get("refresh_token") or "").strip()
+        if not access_token or not refresh_token:
+            raise RuntimeError("Google did not return a Gmail refresh token. Revoke old access and try again.")
+        register_secrets([access_token, refresh_token])
+        expires_in = _bounded_int(payload.get("expires_in"), 3600, 60, 86400)
+        self._access_token = access_token
+        self._expires_at = time.time() + expires_in
         profile = self._http_json_sync(
             f"{GMAIL_API_BASE}/profile",
-            headers={"Authorization": f"Bearer {token}"},
+            headers={"Authorization": f"Bearer {access_token}"},
         )
         email_addr = str(profile.get("emailAddress") or "").strip()
         if not email_addr or not EMAIL_RE.fullmatch(email_addr):
             raise RuntimeError("Could not read Gmail account email address from profile.")
-        return email_addr
+        creds = {
+            "client_id": cid,
+            "client_secret": csec,
+            "refresh_token": refresh_token,
+            "email": email_addr,
+            "recipient": email_addr,
+        }
+        write_private_text(self.config_path, json.dumps(creds, indent=2, sort_keys=True) + "\n")
+        return self.status()
+
+    async def complete_oauth(self, code, state):
+        return await asyncio.to_thread(self._complete_oauth_sync, code, state)
 
     def clear_credentials(self):
         self._access_token = ""
         self._expires_at = 0.0
+        self._pending_oauth = None
+        existing, malformed = self._read_raw()
+        if existing and not malformed and existing.get("refresh_token") and existing.get("client_id") and existing.get("client_secret"):
+            # First click disconnects Gmail account while keeping the imported OAuth app ready for 1-click reconnect.
+            kept = {"client_id": existing["client_id"], "client_secret": existing["client_secret"]}
+            write_private_text(self.config_path, json.dumps(kept, indent=2, sort_keys=True) + "\n")
+            return self.status()
         if self.config_path.exists() or self.config_path.is_symlink():
             self.config_path.unlink()
         return self.status()

@@ -53,15 +53,16 @@ const configGardenerReplies = byId("config-gardener-replies");
 const configGardenerRecent = byId("config-gardener-recent");
 const configGardenerFeedback = byId("config-gardener-feedback");
 const configGmailStatus = byId("config-gmail-status");
-const configGmailForm = byId("config-gmail-form");
-const configGmailClientId = byId("config-gmail-client-id");
-const configGmailClientSecret = byId("config-gmail-client-secret");
-const configGmailRefreshToken = byId("config-gmail-refresh-token");
-const configGmailRecipient = byId("config-gmail-recipient");
-const configGmailSave = byId("config-gmail-save");
+const configGmailConnect = byId("config-gmail-connect");
 const configGmailTest = byId("config-gmail-test");
 const configGmailClear = byId("config-gmail-clear");
+const configGmailSetup = byId("config-gmail-setup");
+const configGmailRedirectUri = byId("config-gmail-redirect-uri");
+const configGmailCopyUri = byId("config-gmail-copy-uri");
+const configGmailJsonFile = byId("config-gmail-json-file");
+const configGmailImport = byId("config-gmail-import");
 const configGmailFeedback = byId("config-gmail-feedback");
+let gmailOAuthPollTimer = null;
 const configAutoUpdate = byId("config-auto-update");
 const hardStopDialog = byId("hard-stop-dialog");
 const hardStopWorkList = byId("hard-stop-work-list");
@@ -881,24 +882,42 @@ function renderGardenerConfig(gardener) {
 
 function renderGmailConfig(gmail) {
   if (!configGmailStatus) return;
-  const inputs = [configGmailClientId, configGmailClientSecret, configGmailRefreshToken, configGmailRecipient, configGmailSave];
+  if (configGmailRedirectUri) {
+    configGmailRedirectUri.textContent = `${globalThis.location?.origin || ""}/api/gmail/oauth/callback`;
+  }
   if (!gmail) {
     setFeedback(configGmailStatus, "Loading Gmail status…");
-    for (const el of [...inputs, configGmailTest, configGmailClear]) if (el) el.disabled = true;
+    if (configGmailConnect) configGmailConnect.disabled = true;
+    if (configGmailTest) configGmailTest.hidden = true;
+    if (configGmailClear) configGmailClear.hidden = true;
     return;
   }
   if (gmail.malformed) {
-    setFeedback(configGmailStatus, "Stored Gmail credentials are unreadable. Replace or remove them.", true);
+    setFeedback(configGmailStatus, "Stored Gmail credentials are unreadable. Remove or re-import OAuth JSON.", true);
   } else if (gmail.configured) {
-    const rec = gmail.recipient && gmail.recipient !== gmail.email ? ` → ${gmail.recipient}` : "";
-    setFeedback(configGmailStatus, `Connected as ${gmail.email || "Gmail"}${rec}.`);
+    setFeedback(configGmailStatus, `Connected as ${gmail.email || "Gmail"}.`);
+  } else if (gmail.hasOAuthApp) {
+    setFeedback(configGmailStatus, "Google OAuth app ready — click Connect with Google.");
   } else {
-    setFeedback(configGmailStatus, "Not configured.");
+    setFeedback(configGmailStatus, "Not connected. Import your Google OAuth JSON once, then click Connect with Google.");
   }
-  const disabled = configPending;
-  for (const el of inputs) if (el) el.disabled = disabled;
-  if (configGmailTest) configGmailTest.disabled = disabled || !gmail.configured;
-  if (configGmailClear) configGmailClear.disabled = disabled || (!gmail.configured && !gmail.malformed);
+  if (configGmailConnect) {
+    configGmailConnect.textContent = gmail.configured ? "Reconnect with Google" : "Connect with Google";
+    configGmailConnect.disabled = configPending || !gmail.hasOAuthApp;
+  }
+  if (configGmailTest) {
+    configGmailTest.hidden = !gmail.configured;
+    configGmailTest.disabled = configPending;
+  }
+  if (configGmailClear) {
+    configGmailClear.hidden = !gmail.configured && !gmail.hasOAuthApp && !gmail.malformed;
+    configGmailClear.textContent = gmail.configured ? "Disconnect" : "Remove OAuth app";
+    configGmailClear.disabled = configPending;
+  }
+  if (configGmailImport) configGmailImport.disabled = configPending;
+  if (configGmailSetup && !configGmailSetup.dataset.touched) {
+    configGmailSetup.open = !gmail.hasOAuthApp && !gmail.configured;
+  }
 }
 
 function renderOpenCodeConfig(openCode) {
@@ -5359,23 +5378,103 @@ configGardenerRun?.addEventListener("click", () => {
 configGardenerReplies?.addEventListener("click", () => {
   mutateConfig({action: "gardener_poll_replies"}, configGardenerFeedback, "Checking Gmail replies…");
 });
-configGmailForm?.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  await mutateConfig({
-    action: "set_gmail_credentials",
-    clientId: configGmailClientId?.value || "",
-    clientSecret: configGmailClientSecret?.value || "",
-    refreshToken: configGmailRefreshToken?.value || "",
-    recipient: configGmailRecipient?.value || "",
-  }, configGmailFeedback, "Gmail connected and saved.");
-  if (configGmailClientSecret) configGmailClientSecret.value = "";
-  if (configGmailRefreshToken) configGmailRefreshToken.value = "";
+configGmailSetup?.addEventListener("toggle", () => {
+  if (configGmailSetup) configGmailSetup.dataset.touched = "1";
 });
+configGmailCopyUri?.addEventListener("click", async () => {
+  const uri = `${globalThis.location?.origin || ""}/api/gmail/oauth/callback`;
+  try {
+    await navigator.clipboard.writeText(uri);
+    setFeedback(configGmailFeedback, "Copied redirect URI.");
+  } catch {
+    setFeedback(configGmailFeedback, "Copy failed — select the URI manually.", true);
+  }
+});
+configGmailImport?.addEventListener("click", () => {
+  configGmailJsonFile?.click();
+});
+configGmailJsonFile?.addEventListener("change", async () => {
+  const file = configGmailJsonFile.files?.[0];
+  configGmailJsonFile.value = "";
+  if (!file) return;
+  if (file.size > 65536) {
+    setFeedback(configGmailFeedback, "OAuth JSON file is too large.", true);
+    return;
+  }
+  const text = await file.text();
+  await mutateConfig(
+    {action: "gmail_import_oauth_json", json: text},
+    configGmailFeedback,
+    "OAuth app imported. Click Connect with Google.",
+  );
+  if (configGmailSetup) {
+    configGmailSetup.open = false;
+    configGmailSetup.dataset.touched = "1";
+  }
+});
+function stopGmailOAuthPoll() {
+  if (gmailOAuthPollTimer !== null) {
+    clearInterval(gmailOAuthPollTimer);
+    gmailOAuthPollTimer = null;
+  }
+}
+configGmailConnect?.addEventListener("click", async () => {
+  if (configPending) return;
+  configPending = true;
+  renderConfigProviders();
+  setFeedback(configGmailFeedback, "Opening Google sign-in…");
+  try {
+    const result = await postJson("/api/config", {action: "gmail_oauth_start"}, AbortSignal.timeout(15000));
+    configData = result;
+    const url = result?.oauthUrl || "";
+    if (!url) throw new Error("Could not start Google OAuth.");
+    const popup = window.open(url, "symphony-gmail-oauth", "width=540,height=680");
+    if (!popup) {
+      configGmailFeedback.replaceChildren(
+        document.createTextNode("Popup blocked — "),
+        externalLink("open Google sign-in", url),
+        document.createTextNode(" to finish connecting."),
+      );
+      configGmailFeedback.classList.remove("error");
+    } else {
+      setFeedback(configGmailFeedback, "Finish signing in with Google in the popup window…");
+    }
+    stopGmailOAuthPoll();
+    let ticks = 0;
+    gmailOAuthPollTimer = setInterval(async () => {
+      ticks += 1;
+      if (!configDialog.open || ticks > 90) {
+        stopGmailOAuthPoll();
+        return;
+      }
+      try {
+        const latest = await api("/api/config", {signal: AbortSignal.timeout(8000)});
+        configData = latest;
+        renderConfigProviders();
+        if (latest?.gmail?.configured) {
+          stopGmailOAuthPoll();
+          setFeedback(configGmailFeedback, `Connected as ${latest.gmail.email || "Gmail"}.`);
+          if (popup && !popup.closed) popup.close();
+        } else if (popup && popup.closed && ticks > 2) {
+          stopGmailOAuthPoll();
+        }
+      } catch {
+        // Ignore transient poll errors while popup is open.
+      }
+    }, 1500);
+  } catch (error) {
+    setFeedback(configGmailFeedback, error.message || "Could not start Google OAuth.", true);
+  } finally {
+    configPending = false;
+    renderConfigProviders();
+  }
+});
+configDialog?.addEventListener("close", stopGmailOAuthPoll);
 configGmailTest?.addEventListener("click", () => {
   mutateConfig({action: "test_gmail"}, configGmailFeedback, "Test email sent.");
 });
 configGmailClear?.addEventListener("click", () => {
-  mutateConfig({action: "clear_gmail_credentials"}, configGmailFeedback, "Gmail credentials removed.");
+  mutateConfig({action: "clear_gmail_credentials"}, configGmailFeedback, "Gmail disconnected.");
 });
 configAutoUpdate?.addEventListener("change", () => {
   mutateConfig({action: "set_auto_update", autoUpdate: configAutoUpdate.checked},

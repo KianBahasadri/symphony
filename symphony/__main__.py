@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 import fcntl
 import hashlib
 import hmac
+import html as html_lib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
@@ -68,7 +69,8 @@ CONFIG_ACTION_FIELDS = {
     "set_opencode_key": {"action", "apiKey"},
     "clear_opencode_key": {"action"},
     "set_worker_models": {"action", "coordinator", "tier1", "tier2"},
-    "set_gmail_credentials": {"action", "clientId", "clientSecret", "refreshToken", "recipient"},
+    "gmail_import_oauth_json": {"action", "json"},
+    "gmail_oauth_start": {"action"},
     "clear_gmail_credentials": {"action"},
     "test_gmail": {"action"},
     "gardener_run_now": {"action"},
@@ -1211,7 +1213,7 @@ class Symphony:
         seen = set()
         for model_id, label in (self.coordinator.models or DEFAULT_MODELS).items():
             coordinator_options.append({"id": model_id, "label": label})
-            options.append({"id": model_id, "label": f"{label} (Antigravity)", "provider": "antigravity"})
+            options.append({"id": model_id, "label": label, "provider": "antigravity"})
             seen.add(model_id)
         for model_id, label in OPENCODE_WORKER_MODELS.items():
             if model_id not in seen:
@@ -1258,13 +1260,14 @@ class Symphony:
             },
         }
 
-    async def update_config(self, body):
+    async def update_config(self, body, *, origin=""):
         if not isinstance(body, dict) or not isinstance(body.get("action"), str):
             raise ValueError("Unsupported config action.")
         action = body["action"]
         expected_fields = CONFIG_ACTION_FIELDS.get(action)
         if expected_fields is not None and set(body) != expected_fields:
             raise ValueError("Unsupported config fields.")
+        extra = {}
         if action in {"set_coordinator_secret", "delete_coordinator_secret"}:
             fields = {"action", "name", "value"} if action == "set_coordinator_secret" else {"action", "name"}
             if set(body) != fields or ("value" in body and not isinstance(body["value"], str)):
@@ -1292,10 +1295,12 @@ class Symphony:
             })
             self.coordinator.status_wake.set()
             self.runner.wake.set()
-        elif action == "set_gmail_credentials":
-            await self.gardener.gmail.save_credentials(
-                body["clientId"], body["clientSecret"], body["refreshToken"], body["recipient"],
-            )
+        elif action == "gmail_import_oauth_json":
+            self.gardener.gmail.import_oauth_json(body["json"])
+        elif action == "gmail_oauth_start":
+            if not origin:
+                raise ValueError("Could not determine Symphony origin for OAuth redirect.")
+            extra["oauthUrl"] = self.gardener.gmail.start_oauth(f"{origin}/api/gmail/oauth/callback")
         elif action == "clear_gmail_credentials":
             self.gardener.gmail.clear_credentials()
         elif action == "test_gmail":
@@ -1376,7 +1381,10 @@ class Symphony:
                 await self.set_draining(False)
         else:
             raise ValueError("Unsupported config action.")
-        return await self.config_state()
+        state = await self.config_state()
+        if extra:
+            state.update(extra)
+        return state
 
     async def repo_env(self, repo, entries=None):
         if not isinstance(repo, str) or not repo:
@@ -2068,6 +2076,32 @@ class Handler(BaseHTTPRequestHandler):
                 self.json_response({"content": content, "html": markdown(content)})
             elif url.path == "/api/config":
                 self.json_response(self.run_async(app.config_state()))
+            elif url.path == "/api/gmail/oauth/callback":
+                err = (params.get("error") or [""])[0].strip()
+                code = (params.get("code") or [""])[0].strip()
+                state_tok = (params.get("state") or [""])[0].strip()
+                try:
+                    if err:
+                        raise ValueError(f"Google authorization cancelled ({err}).")
+                    status = self.run_async(app.gardener.gmail.complete_oauth(code, state_tok), timeout=25)
+                    title = "Gmail connected"
+                    detail = f"Connected as {status.get('email') or 'Gmail'}. You can close this window and return to Symphony."
+                    code_status = 200
+                except (ValueError, RuntimeError, OSError) as error:
+                    title = "Gmail sign-in failed"
+                    detail = str(error) or "Could not complete Gmail sign-in."
+                    code_status = 400
+                page = (
+                    "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+                    f"<title>{html_lib.escape(title)} · Symphony</title>"
+                    "<link rel='stylesheet' href='/style.css'></head>"
+                    "<body class='oauth-callback-body'><main class='oauth-callback-card'>"
+                    f"<h1>{html_lib.escape(title)}</h1>"
+                    f"<p>{html_lib.escape(detail)}</p>"
+                    "<p><a href='/'>Return to Symphony</a></p>"
+                    "</main></body></html>"
+                ).encode("utf-8")
+                self.respond(page, "text/html; charset=utf-8", code_status)
             elif url.path == "/api/repo-env":
                 try:
                     repo = params.get("repo", [])
@@ -2230,7 +2264,10 @@ class Handler(BaseHTTPRequestHandler):
                     self.json_response(self.run_async(app.set_update_allowed(body["updateAllowed"])))
                 return
             if self.path == "/api/config":
-                self.json_response(self.run_async(app.update_config(body)))
+                origin = ""
+                with suppress(ValueError):
+                    origin = self.intake_origin()
+                self.json_response(self.run_async(app.update_config(body, origin=origin)))
                 return
             if self.path == "/api/repo-env":
                 if (not isinstance(body, dict) or body.keys() != {"repo", "entries"}

@@ -33,7 +33,7 @@ DOTENV_QUOTED = re.compile(r"""(?:'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)")""", r
 DOTENV_DOUBLE_ESCAPE = re.compile(r'\\(?:["\\/bfnrt$\x60]|u[0-9A-Fa-f]{4})')
 OPENCODE_FLASH_MODEL = "opencode-go/deepseek-v4.1-flash#max"
 OPENCODE_WORKER_MODELS = {
-    OPENCODE_FLASH_MODEL: "DeepSeek V4.1 Flash (OpenCode Go)",
+    OPENCODE_FLASH_MODEL: "DeepSeek V4.1 Flash · OpenCode",
 }
 WORKER_MODEL = "gemini-4-hydrogen-medium"
 ESCALATION_MODEL = "gemini-4-neon-medium"
