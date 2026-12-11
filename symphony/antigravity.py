@@ -268,7 +268,6 @@ STRIP_COMMON_ENV = {
     "LINEAR_OAUTH_CLIENT_SECRET",
     "LINEAR_WEBHOOK_SECRET",
     "LINEAR_WEBHOOK_PATH_TOKEN",
-    "OPENCODE_GO_API_KEY",
     "CODEX_HOME",
     "DISPLAY",
     "WAYLAND_DISPLAY",
@@ -1033,6 +1032,10 @@ class Antigravity:
         worker_cli = _cli_dir(worker_home)
         worker_cli.mkdir(parents=True, exist_ok=True)
         self._ensure_symlink(worker_cli / "brain", shared_brain)
+        from . import runner as _runner
+        agents_src = _runner.SHARED_AGENTS.resolve()
+        if agents_src.is_file():
+            self._ensure_symlink(worker_cli / "AGENTS.md", agents_src)
         mcp_config = worker_home / ".gemini" / "config" / "mcp_config.json"
         with suppress(OSError):
             mcp_config.unlink(missing_ok=True)
@@ -2590,6 +2593,66 @@ class Antigravity:
             raise RuntimeError(redact(msg)[:1000] + " See worker.log.")
         self.status_wake.set()
         return model
+
+    async def run_text_prompt(self, prompt, *, model=None, timeout=90, cwd=None, env=None, conv_id=""):
+        """Run a headless one-shot Antigravity prompt and return text, conversation_id, and usage."""
+        chosen = model or self.runner.tier_model("tier1")
+        args = self._agy_stream_args(prompt, chosen, conv_id)
+        run_env = env if env is not None else self.agy_env(worker=True)
+        process = await asyncio.create_subprocess_exec(
+            *args,
+            cwd=str(cwd or self.runner.directory),
+            env=run_env,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            start_new_session=True,
+            limit=4 * 1024 * 1024,
+        )
+        chunks = []
+        plain = []
+        result_payload = None
+        seen_conv_id = conv_id
+        try:
+            async with asyncio.timeout(timeout):
+                async for raw in process.stdout:
+                    decoded = raw.decode("utf-8", errors="replace").strip()
+                    if not decoded:
+                        continue
+                    event = _parse_json_line(decoded)
+                    if event is None:
+                        plain.append(decoded)
+                        continue
+                    cid = event.get("conversation_id") or (event.get("result") or {}).get("conversation_id")
+                    if isinstance(cid, str) and cid.strip():
+                        seen_conv_id = cid.strip()
+                    kind = event.get("event") or event.get("type")
+                    if kind == "content_delta":
+                        delta = event.get("delta")
+                        if isinstance(delta, str):
+                            chunks.append(delta)
+                    elif kind == "result":
+                        result_payload = event.get("result") if isinstance(event.get("result"), dict) else event
+                exit_code = await process.wait()
+        finally:
+            await stop_process(process)
+        last_error = ""
+        usage = None
+        result_text = ""
+        if isinstance(result_payload, dict):
+            if isinstance(result_payload.get("usage"), dict):
+                usage = result_payload["usage"]
+            if isinstance(result_payload.get("text"), str) and result_payload["text"].strip():
+                result_text = result_payload["text"]
+            elif isinstance(result_payload.get("content"), str) and result_payload["content"].strip():
+                result_text = result_payload["content"]
+            status = str(result_payload.get("status") or "").upper()
+            if status and status != "SUCCESS":
+                last_error = str(result_payload.get("error") or f"Antigravity exited with {status}.")
+        if exit_code or last_error:
+            raise RuntimeError(redact(last_error or f"Antigravity exited with status {exit_code}."))
+        text = "".join(chunks).strip() or result_text.strip() or "\n".join(plain).strip()
+        return {"text": redact(text), "conversation_id": seen_conv_id, "usage": usage}
 
     async def hard_stop_all(self):
         """Stop all active coordinator and escalation subprocesses cleanly."""

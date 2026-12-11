@@ -1514,7 +1514,6 @@ summary { cursor: pointer; color: var(--ink-strong); font-size: .85rem; margin-t
 }
 .config-feedback { min-height: 1.4em; margin-top: 6px; overflow-wrap: anywhere; }
 .config-feedback[data-error="true"],
-#config-opencode-status[data-error="true"],
 #config-agents-status[data-error="true"] { color: var(--danger); }
 .config-skills-list {
   display: grid;

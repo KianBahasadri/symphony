@@ -68,12 +68,6 @@ const hardStopDialog = byId("hard-stop-dialog");
 const hardStopWorkList = byId("hard-stop-work-list");
 const hardStopCancel = byId("hard-stop-cancel");
 const hardStopConfirm = byId("hard-stop-confirm");
-const configOpenCodeStatus = byId("config-opencode-status");
-const configOpenCodeForm = byId("config-opencode-form");
-const configOpenCodeKey = byId("config-opencode-key");
-const configOpenCodeSave = byId("config-opencode-save");
-const configOpenCodeClear = byId("config-opencode-clear");
-const configOpenCodeFeedback = byId("config-opencode-feedback");
 const configAntigravityStatus = byId("config-antigravity-status");
 const configAntigravityDetails = byId("config-antigravity-details");
 const configAntigravityLogin = byId("config-antigravity-login");
@@ -918,29 +912,6 @@ function renderGmailConfig(gmail) {
   }
 }
 
-function renderOpenCodeConfig(openCode) {
-  if (!openCode) {
-    setFeedback(configOpenCodeStatus, "Loading OpenCode Go status…");
-    configOpenCodeKey.disabled = true;
-    configOpenCodeSave.disabled = true;
-    configOpenCodeClear.disabled = true;
-    return;
-  }
-  let statusText;
-  if (openCode.malformed) {
-    statusText = "Stored auth file is unreadable. Wait for idle before replacing or removing it.";
-  } else {
-    const base = openCode.configured ? "API key configured on PVC." : "Not configured.";
-    const busy = openCode.busy ? " Worker active; changes are paused until idle." : "";
-    statusText = base + busy;
-  }
-  setFeedback(configOpenCodeStatus, statusText, Boolean(openCode.malformed));
-  const disabled = configPending || Boolean(openCode.busy);
-  configOpenCodeKey.disabled = disabled;
-  configOpenCodeSave.disabled = disabled;
-  configOpenCodeClear.disabled = disabled || (!openCode.configured && !openCode.malformed);
-}
-
 function renderAntigravityConfig(agyCfg) {
   if (!agyCfg) {
     configAntigravityStatus.textContent = "Loading Antigravity account…";
@@ -1067,7 +1038,6 @@ function renderConfigProviders() {
     configAutoUpdate.disabled = !data || configPending;
   }
   renderConfigSkills(data);
-  renderOpenCodeConfig(data?.opencodeGo);
   renderAntigravityConfig(data?.antigravity);
 }
 
@@ -1081,7 +1051,6 @@ async function loadConfigState() {
     renderConfigProviders();
   } catch (error) {
     if (request !== configDataRequest || !configDialog.open) return;
-    setFeedback(configOpenCodeStatus, "Could not load configuration: " + error.message, true);
     configAntigravityStatus.textContent = "Could not load configuration: " + error.message;
   }
 }
@@ -1094,7 +1063,6 @@ async function mutateConfig(payload, feedbackNode, successText, clearInput = fal
   try {
     configData = await postJson("/api/config", payload, AbortSignal.timeout(55000));
     if (clearInput) {
-      configOpenCodeKey.value = "";
       configAntigravityCode.value = "";
     }
     setFeedback(feedbackNode, successText);
@@ -1127,8 +1095,6 @@ async function loadConfigAgents() {
 
 function openConfig() {
   configButton.setAttribute("aria-expanded", "true");
-  configOpenCodeKey.value = "";
-  setFeedback(configOpenCodeFeedback);
   configAntigravityCode.value = "";
   if (configAntigravityName) configAntigravityName.value = "";
   renderedAccountsKey = "";
@@ -4926,18 +4892,6 @@ hardStopDialog?.addEventListener("close", () => {
   if (configDialog.open) configControlHardStop?.focus?.({preventScroll: true});
   maybeAutoReload();
 });
-configOpenCodeForm.addEventListener("submit", (event) => {
-  event.preventDefault();
-  mutateConfig(
-    {action: "set_opencode_key", apiKey: configOpenCodeKey.value},
-    configOpenCodeFeedback,
-    "OpenCode Go API key saved.",
-    true,
-  );
-});
-configOpenCodeClear.addEventListener("click", () => {
-  mutateConfig({action: "clear_opencode_key"}, configOpenCodeFeedback, "OpenCode Go API key removed.", true);
-});
 configAntigravitySignin.addEventListener("click", () => {
   mutateConfig({action: "antigravity_login"}, configAntigravityFeedback, "Open Google sign-in and paste the code below.");
 });
@@ -4997,7 +4951,6 @@ configDialog.addEventListener("close", () => {
   if (configDialog.open) return;
   configRequest++;
   configDataRequest++;
-  configOpenCodeKey.value = "";
   configAntigravityCode.value = "";
   byId("config-secret-value").value = "";
   configButton.setAttribute("aria-expanded", "false");
@@ -5054,7 +5007,7 @@ function buildSpotlightCatalog() {
     },
     {
       id: "cmd-config", category: "Command", label: "Open Config",
-      search: "config settings pause hard stop accounts opencode antigravity", shortcutId: "config",
+      search: "config settings pause hard stop accounts antigravity gmail", shortcutId: "config",
       run: () => openConfig(),
     },
     {

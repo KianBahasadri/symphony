@@ -31,44 +31,14 @@ REPO_NAME = re.compile(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+")
 DOTENV_ASSIGNMENT = re.compile(rf"[ \t]*(?:export[ \t]+)?({ENV_NAME.pattern})[ \t]*=")
 DOTENV_QUOTED = re.compile(r"""(?:'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)")""", re.DOTALL)
 DOTENV_DOUBLE_ESCAPE = re.compile(r'\\(?:["\\/bfnrt$\x60]|u[0-9A-Fa-f]{4})')
-OPENCODE_FLASH_MODEL = "opencode-go/deepseek-v4.1-flash#max"
-OPENCODE_WORKER_MODELS = {
-    OPENCODE_FLASH_MODEL: "DeepSeek V4.1 Flash · OpenCode",
-}
 WORKER_MODEL = "gemini-4-hydrogen-medium"
 ESCALATION_MODEL = "gemini-4-neon-medium"
 TIER1_MODEL_SETTING = "worker_tier1_model"
 TIER2_MODEL_SETTING = "worker_tier2_model"
-
-
-def is_opencode_model(model):
-    return "/" in str(model or "")
-WORKER_CONFIG = {
-    "permissions": [
-        {"action": "shell", "resource": "git push *", "effect": "deny"},
-        {"action": "shell", "resource": "gh pr create *", "effect": "deny"},
-        {"action": "subagent", "resource": "*", "effect": "deny"},
-        {"action": "websearch", "resource": "*", "effect": "deny"},
-    ],
-    "mcp": {
-        "servers": {
-            "context7": {
-                "type": "remote",
-                "url": "https://mcp.context7.com/mcp",
-                "disabled": False,
-            },
-            "exa": {
-                "type": "remote",
-                "url": "https://mcp.exa.ai/mcp",
-                "disabled": False,
-            },
-        },
-    },
-}
 WORKER_STRIPPED_ENV_VARS = frozenset({
     "GITHUB_TOKEN", "GH_TOKEN", "LINEAR_API_KEY",
     "LINEAR_OAUTH_CLIENT_ID", "LINEAR_OAUTH_CLIENT_SECRET", "OPENAI_API_KEY",
-    "CODEX_HOME", "OPENCODE_GO_API_KEY", "LINEAR_WEBHOOK_SECRET",
+    "CODEX_HOME", "LINEAR_WEBHOOK_SECRET",
     "LINEAR_WEBHOOK_PATH_TOKEN", "SYMPHONY_INTERNAL_TOKEN",
     "SYMPHONY_INTERNAL_URL", "SYMPHONY_TURN_ID", "KUBECONFIG", "POD_NAMESPACE",
 })
@@ -226,17 +196,6 @@ def _json_dict(raw):
     return {}
 
 
-def _opencode_error(event):
-    payload = event.get("error")
-    if isinstance(payload, dict):
-        return str(payload.get("message") or payload.get("type") or "OpenCode error"), payload.get("status")
-    return str(payload or "OpenCode error"), None
-
-
-def _has_opencode_key(entry):
-    return isinstance(entry, dict) and isinstance(entry.get("key"), str) and bool(entry["key"].strip())
-
-
 def _unavailable_notes(detail):
     return {"available": False, "text": "", "truncated": False, "detail": detail}
 
@@ -270,25 +229,6 @@ def _optional_int(value):
 
 def _optional_float(value):
     return float(value) if _finite_number(value) and value >= 0 else None
-
-
-def _opencode_step_usage(part):
-    if not isinstance(part, dict):
-        return None, None, None, None
-    tokens = part.get("tokens")
-    tokens = tokens if isinstance(tokens, dict) else {}
-    input_tokens = _optional_int(tokens.get("input", tokens.get("inputTokens")))
-    output_tokens = _optional_int(tokens.get("output", tokens.get("outputTokens")))
-    total_tokens = _optional_int(tokens.get("total", tokens.get("totalTokens")))
-    cost_usd = _optional_float(part.get("cost"))
-    return input_tokens, output_tokens, total_tokens, cost_usd
-
-
-def _cli_model(args, default=""):
-    for index, item in enumerate(args):
-        if item == "--model" and index + 1 < len(args):
-            return str(args[index + 1])
-    return default
 
 
 def preview_direction(row, artifacts):
@@ -397,47 +337,6 @@ def rules_state(cwd):
 
 SKILL_ROOT = Path(__file__).resolve().parents[1] / "skills"
 WORKER_SKILLS = ("guaranine", "design-guide")
-
-
-def install_agent_instructions(directory):
-    source = SHARED_AGENTS.resolve()
-    shared_agents()
-    relative = Path("worker-config") / "opencode" / "AGENTS.md"
-    path = directory / relative
-    path.parent.mkdir(parents=True, exist_ok=True)
-    needs_link = True
-    if path.is_symlink():
-        if path.resolve() == source:
-            needs_link = False
-        else:
-            path.unlink()
-    elif path.exists():
-        if not path.is_file():
-            raise RuntimeError(f"{relative} must be a regular file or symlink.")
-        path.unlink()
-    if needs_link:
-        try:
-            path.symlink_to(source)
-        except OSError as error:
-            raise RuntimeError(f"Cannot link global AGENTS.md at {relative}: {error}") from None
-    skills_dir = directory / "worker-config" / "opencode" / "skills"
-    allowed = {name: (SKILL_ROOT / name).resolve() for name in WORKER_SKILLS if (SKILL_ROOT / name).is_dir()}
-    if skills_dir.is_dir():
-        for entry in list(skills_dir.iterdir()):
-            if entry.name not in allowed:
-                with suppress(OSError):
-                    _remove_path(entry)
-    if not allowed:
-        return
-    skills_dir.mkdir(parents=True, exist_ok=True)
-    for name, target in allowed.items():
-        link = skills_dir / name
-        if link.is_symlink() and link.resolve() == target:
-            continue
-        if link.is_symlink() or link.exists():
-            _remove_path(link)
-        with suppress(OSError):
-            link.symlink_to(target)
 
 
 def bounded_snapshot(text, limit):
@@ -590,7 +489,8 @@ class Runner:
         self.escalator = escalator
         self.on_issue_done = None
         self.coordinator_secret_names = set()
-        install_agent_instructions(directory)
+        shared_agents()
+        directory.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(directory / "symphony.sqlite3")
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
@@ -791,13 +691,7 @@ class Runner:
             )
         return {"repo": clean_repo, "title": clean_title, "source": clean_source, "updated": updated}
 
-    def opencode_db_path(self):
-        return self.directory / "worker-data" / "opencode" / "opencode.db"
-
-    def opencode_auth_path(self):
-        return self.directory / "worker-data" / "opencode" / "auth.json"
-
-    def opencode_auth_env(self):
+    def worker_env(self):
         env = {key: value for key, value in os.environ.items()
                if key not in self.coordinator_secret_names
                and key not in WORKER_STRIPPED_ENV_VARS
@@ -815,12 +709,12 @@ class Runner:
 
     def tier_model(self, tier):
         if tier == "tier2":
-            return self.setting(TIER2_MODEL_SETTING) or os.environ.get("SYMPHONY_ESCALATION_MODEL") or ESCALATION_MODEL
-        return self.setting(TIER1_MODEL_SETTING) or os.environ.get("SYMPHONY_WORKER_MODEL") or WORKER_MODEL
+            saved = self.setting(TIER2_MODEL_SETTING) or os.environ.get("SYMPHONY_ESCALATION_MODEL") or ESCALATION_MODEL
+            return ESCALATION_MODEL if "/" in str(saved) else saved
+        saved = self.setting(TIER1_MODEL_SETTING) or os.environ.get("SYMPHONY_WORKER_MODEL") or WORKER_MODEL
+        return WORKER_MODEL if "/" in str(saved) else saved
 
-    def _can_dispatch_model(self, model, *, has_opencode_key):
-        if is_opencode_model(model):
-            return bool(has_opencode_key)
+    def _can_dispatch_model(self, model):
         if self.escalator is None:
             return False
         can_run = getattr(self.escalator, "can_run_worker", None)
@@ -831,8 +725,6 @@ class Runner:
         return True
 
     def _can_auto_escalate(self, model):
-        if is_opencode_model(model):
-            return (True, "") if self.has_opencode_go_key() else (False, "OpenCode Go is not configured.")
         if self.escalator is None:
             return False, "Antigravity is not available."
         try:
@@ -841,11 +733,6 @@ class Runner:
             return self.escalator.can_auto_escalate()
 
     async def _execute_worker_model(self, issue, repo, model, prompt, worktree, log, *, timeout, reserve=0):
-        if is_opencode_model(model):
-            args, run_env = self._opencode_run_command(prompt, model=model)
-            async with asyncio.timeout(timeout):
-                await self.run_opencode(issue, args, worktree, run_env, log)
-            return
         if self.escalator is None:
             raise RuntimeError(f"Antigravity worker unavailable for {model}.")
         kwargs = {"timeout": timeout, "model": model}
@@ -855,161 +742,6 @@ class Runner:
             await self.escalator.run_escalation_worker(issue, repo, prompt, worktree, log, **kwargs)
         except TypeError:
             await self.escalator.run_escalation_worker(issue, repo, prompt, worktree, log, timeout=timeout)
-
-    def _opencode_run_command(self, prompt, *, config=WORKER_CONFIG, model=None):
-        chosen = model or self.tier_model("tier1")
-        if not is_opencode_model(chosen):
-            chosen = OPENCODE_FLASH_MODEL
-        args = ["opencode", "run", "--standalone", "--auto", "--format", "json", "--model", chosen, prompt]
-        env = self.opencode_auth_env()
-        env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
-        return args, env
-
-    def _read_opencode_auth_dict(self):
-        path = self.opencode_auth_path()
-        if path.is_symlink():
-            return True, None, True
-        if not path.exists():
-            return False, None, False
-        try:
-            if not S_ISREG(path.stat().st_mode):
-                return True, None, True
-            with path.open("rb") as stream:
-                raw = stream.read(65537)
-            if len(raw) > 65536:
-                return True, None, True
-            data = json.loads(raw.decode("utf-8"))
-        except (OSError, UnicodeDecodeError, ValueError):
-            return True, None, True
-        if not isinstance(data, dict):
-            return True, None, True
-        return True, data, False
-
-    def opencode_go_status(self):
-        db_path = self.opencode_db_path()
-        if db_path.is_symlink():
-            return {"configured": False, "malformed": True}
-        if db_path.exists():
-            try:
-                if not S_ISREG(db_path.stat().st_mode):
-                    return {"configured": False, "malformed": True}
-                con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-                try:
-                    rows = con.execute(
-                        "SELECT value FROM credential WHERE integration_id = 'opencode-go'"
-                    ).fetchall()
-                finally:
-                    con.close()
-                configured = any(_has_opencode_key(json.loads(raw_value)) for (raw_value,) in rows)
-                return {"configured": configured, "malformed": False}
-            except (OSError, sqlite3.Error, UnicodeDecodeError, ValueError):
-                return {"configured": False, "malformed": True}
-        _, data, malformed = self._read_opencode_auth_dict()
-        if malformed:
-            return {"configured": False, "malformed": True}
-        configured = _has_opencode_key(data.get("opencode-go") if data else None)
-        return {"configured": configured, "malformed": False}
-
-    def has_opencode_go_key(self):
-        return self.opencode_go_status()["configured"]
-
-    def opencode_go_busy(self):
-        return bool(self.rows("SELECT 1 FROM tasks WHERE phase='working' LIMIT 1"))
-
-    def _ensure_opencode_dirs(self):
-        db_dir = self.opencode_db_path().parent
-        if db_dir.exists():
-            return
-        worker_data = self.directory / "worker-data"
-        worker_data.mkdir(mode=0o700, exist_ok=True)
-        db_dir.mkdir(mode=0o700, exist_ok=True)
-
-    async def _run_opencode_auth(self, args, *, stdin_text=None):
-        try:
-            process = await asyncio.create_subprocess_exec(
-                "opencode", "auth", *args,
-                cwd=self.directory, env=self.opencode_auth_env(),
-                stdin=(asyncio.subprocess.PIPE if stdin_text is not None
-                       else asyncio.subprocess.DEVNULL),
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                start_new_session=True,
-            )
-        except OSError:
-            raise RuntimeError("Could not update OpenCode Go credentials.") from None
-        try:
-            async with asyncio.timeout(30):
-                stdout, _ = await process.communicate(
-                    stdin_text.encode("utf-8") if stdin_text is not None else None
-                )
-        except (OSError, TimeoutError):
-            raise RuntimeError("Could not update OpenCode Go credentials.") from None
-        finally:
-            await stop_process(process)
-        if process.returncode:
-            raise RuntimeError("Could not update OpenCode Go credentials.")
-        return stdout.decode("utf-8", errors="replace")
-
-    async def _opencode_go_ids(self):
-        raw = await self._run_opencode_auth(["export", "--standalone", "opencode-go"])
-        try:
-            items = json.loads(raw or "[]")
-        except ValueError:
-            raise RuntimeError("Could not update OpenCode Go credentials.") from None
-        if not isinstance(items, list):
-            raise RuntimeError("Could not update OpenCode Go credentials.")
-        return [item["id"] for item in items if isinstance(item, dict) and isinstance(item.get("id"), str)]
-
-    def _chmod_opencode_db(self):
-        db_path = self.opencode_db_path()
-        try:
-            if db_path.exists() and not db_path.is_symlink() and S_ISREG(db_path.stat().st_mode):
-                os.chmod(db_path, 0o600)
-        except OSError:
-            raise RuntimeError("Could not update OpenCode Go credentials.") from None
-
-    async def set_opencode_go_key(self, key):
-        if not isinstance(key, str):
-            raise ValueError("Enter a valid OpenCode Go API key.")
-        cleaned = key.strip()
-        if not cleaned or len(cleaned) > 4096 or any(ch in cleaned for ch in "\r\n\x00"):
-            raise ValueError("Enter a valid OpenCode Go API key.")
-        async with self.config_lock:
-            if self.opencode_go_busy():
-                raise BusyError("Cannot change OpenCode Go credentials while a worker is running.")
-            try:
-                self._ensure_opencode_dirs()
-            except OSError:
-                raise RuntimeError("Could not update OpenCode Go credentials.") from None
-            if self.opencode_go_status()["malformed"]:
-                raise RuntimeError("Existing OpenCode auth store is invalid and cannot be updated safely.")
-            old_ids = await self._opencode_go_ids()
-            payload = json.dumps([{
-                "id": f"cred_{uuid4().hex}",
-                "integrationID": "opencode-go",
-                "label": "API key",
-                "active": True,
-                "value": {"type": "key", "key": cleaned},
-            }])
-            await self._run_opencode_auth(["import", "--standalone"], stdin_text=payload)
-            for old_id in old_ids:
-                await self._run_opencode_auth(["logout", "--standalone", "opencode-go", old_id])
-            self._chmod_opencode_db()
-
-    async def clear_opencode_go_key(self):
-        async with self.config_lock:
-            if self.opencode_go_busy():
-                raise BusyError("Cannot change OpenCode Go credentials while a worker is running.")
-            db_path = self.opencode_db_path()
-            auth_path = self.opencode_auth_path()
-            if (not db_path.exists() and not db_path.is_symlink()
-                    and not auth_path.exists() and not auth_path.is_symlink()):
-                return
-            if self.opencode_go_status()["malformed"]:
-                raise RuntimeError("Existing OpenCode auth store is invalid and cannot be updated safely.")
-            old_ids = await self._opencode_go_ids()
-            for old_id in old_ids:
-                await self._run_opencode_auth(["logout", "--standalone", "opencode-go", old_id])
-            self._chmod_opencode_db()
 
     def chat(self, role, text, attachments=(), *, repo="", meta=None):
         now = time.time()
@@ -1157,60 +889,21 @@ class Runner:
     async def summarize_chat(self, transcript, *, timeout=90):
         if not transcript or not transcript.strip():
             raise ValueError("No chat messages to summarize.")
-        if not self.has_opencode_go_key():
-            raise RuntimeError("OpenCode Go is not configured in Config.")
+        if self.escalator is None or not getattr(self.escalator, "account", ""):
+            raise RuntimeError("Antigravity is not signed in.")
         prompt = (
             "Summarize this Symphony chat session so the user can paste it elsewhere or carry context into a new session.\n"
             "Do not run any tools, shell commands, or edit any files—reply with Markdown text only.\n"
             "Include: Goal, Key Decisions & Findings, Referenced Issues/Files, Current Status, and Next Steps (omit empty sections).\n\n"
             "Transcript:\n" + transcript
         )
-        args, env = self._opencode_run_command(
-            prompt, config={"permission": {"*": "deny"}}, model=OPENCODE_FLASH_MODEL,
-        )
-        process = await asyncio.create_subprocess_exec(
-            *args, cwd=self.directory, env=env,
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-            start_new_session=True,
-            limit=4 * 1024 * 1024,
-        )
-        chunks = []
-        plain = []
-        error = ""
         try:
-            async with asyncio.timeout(timeout):
-                async for raw in process.stdout:
-                    line = raw.decode("utf-8", errors="replace").strip()
-                    if not line:
-                        continue
-                    if not line.startswith("{"):
-                        plain.append(line)
-                        continue
-                    try:
-                        event = json.loads(line)
-                    except ValueError:
-                        plain.append(line)
-                        continue
-                    if not isinstance(event, dict):
-                        continue
-                    if event.get("type") == "error":
-                        error, _ = _opencode_error(event)
-                    elif event.get("type") == "text":
-                        part = event.get("part")
-                        if isinstance(part, dict) and isinstance(part.get("text"), str):
-                            chunks.append(part["text"])
-                        elif isinstance(event.get("text"), str):
-                            chunks.append(event["text"])
-                status = await process.wait()
+            result = await self.escalator.run_text_prompt(
+                prompt, model=self.tier_model("tier1"), timeout=timeout,
+            )
         except TimeoutError:
             raise RuntimeError("Context summary timed out.") from None
-        finally:
-            await stop_process(process)
-        if status or error:
-            raise RuntimeError(error or f"Summary worker exited with status {status}.")
-        summary = "".join(chunks).strip() or "\n".join(plain).strip()
+        summary = str((result or {}).get("text") or "").strip()
         if not summary:
             raise RuntimeError("Summary worker returned an empty summary.")
         return redact(summary)
@@ -1863,16 +1556,15 @@ class Runner:
             "SELECT * FROM tasks WHERE phase IN ('queued', 'preview_queued')"
             " ORDER BY priority ASC, updated ASC, issue ASC"
         )
-        has_key = self.has_opencode_go_key()
         dispatched = []
         claimed_repos = set()
         held = set(self.held_plans())
         for row in candidates:
-            if await self._dispatch_candidate(row, has_key=has_key, held=held, claimed_repos=claimed_repos):
+            if await self._dispatch_candidate(row, held=held, claimed_repos=claimed_repos):
                 dispatched.append(row["issue"])
         return dispatched
 
-    async def _dispatch_candidate(self, row, *, has_key, held, claimed_repos):
+    async def _dispatch_candidate(self, row, *, held, claimed_repos):
         issue = row["issue"]
         repo = row["repo"]
         follow_up = row["phase"] == "preview_queued"
@@ -1881,7 +1573,7 @@ class Runner:
         approving = follow_up and row["preview_feedback"] is None
         tier2 = self.setting(DISPATCH_TIER_PREFIX + issue) == "tier2"
         chosen_model = self.tier_model("tier2" if tier2 else "tier1")
-        if not approving and not self._can_dispatch_model(chosen_model, has_opencode_key=has_key):
+        if not approving and not self._can_dispatch_model(chosen_model):
             return False
         if repo in claimed_repos or self._repo_busy(repo):
             return False
@@ -2108,7 +1800,7 @@ class Runner:
         timeout = worker_timeout_seconds(row["estimate"])
         worktree, artifacts = self.worktree(issue), self.artifacts(issue)
         log_path = artifacts / "worker.log"
-        env = self.opencode_auth_env()
+        env = self.worker_env()
         attempt_id = self.record_execution(
             issue, "attempt", detail="Tier 1 attempt started.",
             data={"attempt": row["attempts"], "tier": "tier1", "model": tier1_model, "notesReady": False},
@@ -2187,7 +1879,7 @@ class Runner:
             return
 
         if provider_paused:
-            await self.park(issue, f"Paused on OpenCode Go provider error: {reason}", trigger=trigger)
+            await self.park(issue, f"Paused on provider error: {reason}", trigger=trigger)
             return
 
         tier2_model = self.tier_model("tier2")
@@ -2208,7 +1900,7 @@ class Runner:
         tier2_model = self.tier_model("tier2")
         worktree, artifacts = self.worktree(issue), self.artifacts(issue)
         log_path = artifacts / "worker.log"
-        env = self.opencode_auth_env()
+        env = self.worker_env()
         timeout = worker_timeout_seconds(row["estimate"])
         esc_attempt = row["attempts"] + bool(trigger)
         esc_attempt_id = self.record_execution(
@@ -2269,52 +1961,6 @@ class Runner:
             await self.publish_preview(issue)
         else:
             await self.publish(issue)
-
-    async def run_opencode(self, issue, args, cwd, env, log):
-        repo = self._issue_repo(issue)
-        model = _cli_model(args, OPENCODE_FLASH_MODEL)
-        process = await asyncio.create_subprocess_exec(
-            *args, cwd=cwd, env=env, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT, start_new_session=True, limit=4 * 1024 * 1024,
-        )
-        self.active_procs[issue] = process
-        self.change(issue, pid=process.pid)
-        error = ""
-        error_status = None
-        try:
-            async for line in process.stdout:
-                log.write(redact(line.decode(errors="replace")).encode())
-                if not line.startswith(b"{"):
-                    continue
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(event, dict):
-                    continue
-                session = event.get("sessionID")
-                if isinstance(session, str) and SESSION_ID.fullmatch(session):
-                    if session != self.task(issue)["session"]:
-                        self.change(issue, session=session)
-                if event.get("type") == "error":
-                    error, error_status = _opencode_error(event)
-                elif event.get("type") == "step_finish":
-                    inp, out, total, cost = _opencode_step_usage(event.get("part"))
-                    self.record_token_usage(
-                        "worker", repo, model,
-                        input_tokens=inp, output_tokens=out, total_tokens=total, cost_usd=cost,
-                    )
-            status = await process.wait()
-        finally:
-            if self.active_procs.get(issue) is process:
-                self.active_procs.pop(issue, None)
-            await stop_process(process)
-        if status or error:
-            if error_status in (401, 429) or re.search(
-                "quota|rate.limit|subscription|unauthorized|invalid.api.key", error, re.I
-            ):
-                self.save_setting("paused", f"OpenCode Go: {error[:1000]}")
-            raise RuntimeError((redact(error)[:1000] or f"OpenCode exited {status}.") + " See worker.log.")
 
     def validate_walkthrough(self, issue):
         try:
@@ -2484,7 +2130,7 @@ class Runner:
 
                 if base != row["base"] or approved_preview:
                     with (artifacts / "worker.log").open("ab") as log:
-                        status = await self._run_optional_checks(issue, cwd, artifacts, self.opencode_auth_env(), log)
+                        status = await self._run_optional_checks(issue, cwd, artifacts, self.worker_env(), log)
                     if approved_preview:
                         self.change(issue, check_exit=status)
                     if status != 0:

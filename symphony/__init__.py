@@ -1,1 +1,1 @@
-"""Clusterfork's private Linear and OpenCode workspace."""
+"""Symphony's autonomous Linear and Antigravity coding orchestrator."""

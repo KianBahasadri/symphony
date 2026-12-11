@@ -35,7 +35,7 @@ code.
 
 - **Project enrollment:** A Linear project is enrolled in Symphony when it links a GitHub repository URL (`https://github.com/<owner>/<repo>`) in its external links or description. Paused Linear projects collapse into Symphony's Paused chip section.
 - **Sync path:** Linear webhooks (`symphony-webhook`) trigger near-instant refreshes alongside Symphony's background poller.
-- **Zero-ceremony `Todo` dispatch:** Moving any enrolled issue to `Todo` automatically queues a Tier-1 DeepSeek-V4.1-Flash worker (auto-escalating to Tier-2 Gemini 4 Hydrogen High on failure/timeout), auto-rebases onto `origin/main`, waits for matching push CI, and marks the issue `Done`. Failures push WIP to `symphony/parked-<id>` and park the task for `/retry`.
+- **Zero-ceremony `Todo` dispatch:** Moving any enrolled issue to `Todo` automatically queues a Tier 1 Antigravity worker (auto-escalating to Tier 2 on failure/timeout), auto-rebases onto `origin/main`, waits for matching push CI, and marks the issue `Done`. Failures push WIP to `symphony/parked-<id>` and park the task for `/retry`.
 - **Optional `## Proposed Plan`:** If an issue description includes a `## Proposed Plan` section, Symphony passes that section as the worker plan; otherwise it passes the issue title and full description directly.
 
 ## Hex dictation capture

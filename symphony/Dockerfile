@@ -78,9 +78,9 @@ RUN set -eux; \
 
 COPY --from=uv /uv /usr/local/bin/uv
 RUN npm install --global --no-audit --no-fund \
-      @opencode/cli@2.3.0 pnpm@11.6.0 mermaid@12.3.0 \
+      pnpm@11.6.0 mermaid@12.3.0 \
     && npm cache clean --force \
-    && opencode --version && pnpm --version
+    && pnpm --version
 
 WORKDIR /app
 COPY symphony/requirements.txt /app/requirements.txt

@@ -1,10 +1,9 @@
 # Symphony
 
 Symphony runs a per-repository **Antigravity CLI (`agy`)** coordinator alongside a
-zero-ceremony, sequential 2-tier coding pipeline (configurable in **Config → Worker Models**,
+zero-ceremony, sequential 2-tier Antigravity coding pipeline (configurable in **Config → Models**,
 defaulting to **Gemini 4 Hydrogen Medium** for Tier 1 coding with automatic escalation to
-**Gemini 4 Neon Medium** for Tier 2 debugging, and supporting OpenCode Go models such as
-**DeepSeek-V4.1-Flash**), while retaining cross-repository read and planning access across mapped projects.
+**Gemini 4 Neon Medium** for Tier 2 debugging), while retaining cross-repository read and planning access across mapped projects.
 Each Linear project needs a GitHub repository URL in its description or external
 links. Repositories are cloned on first use. Projects that link to the same
 repository share its worktree queue, coordinator conversation, and chat history.
@@ -296,7 +295,7 @@ concurrent coordinators and escalations can run simultaneously across accounts
 without blocking each other. Antigravity worker runs instead use
 separate `.symphony-worker-accounts/<account_id|default>` homes containing only
 the account's private OAuth token (`0600`), a worker-only shared `brain/` store,
-and the worker reference skills. OpenCode also uses a separate home.
+and the worker reference skills.
 New coordinator sessions (including `/new`) alternate round-robin across saved
 accounts and pin their assigned account to the session. Symphony rotates to the
 next available saved account when a model group's five-hour or weekly allowance
@@ -318,7 +317,7 @@ changes, keeping subsequent turns lean (and adding a one-shot reminder after
 `/compact`).
 
 The **Config** button opens a dialog for controlling Symphony execution, managing
-**OpenCode Go** credentials and **Antigravity** authentication, and viewing a
+**Models**, **Idle Backlog Triage**, **Gmail**, and **Antigravity** authentication, and viewing a
 read-only formatted Markdown copy of `agents/AGENTS.md` without starting a
 coordinator turn:
 
@@ -336,10 +335,9 @@ coordinator turn:
 - **Models:** Persists **Coordinator (Planning & Triage)**, **Tier 1 (Coding)**, and
   **Tier 2 (Debugging & Escalation)** models in SQLite `settings` (`model`,
   `worker_tier1_model`, `worker_tier2_model`) via `POST /api/config`
-  (`action: "set_worker_models"`). Coordinator accepts any available Antigravity model
-  (default `gemini-4-neon-high`, synced with `/model`), while each worker tier accepts
-  any available Antigravity (`agy`) model or configured OpenCode Go model, defaulting to
-  `gemini-4-hydrogen-medium` for Tier 1 and `gemini-4-neon-medium` for Tier 2.
+  (`action: "set_worker_models"`). Coordinator (default `gemini-4-neon-high`, synced with
+  `/model`), Tier 1 (default `gemini-4-hydrogen-medium`), and Tier 2 (default
+  `gemini-4-neon-medium`) each accept any available Antigravity (`agy`) model.
 - **Idle Backlog Triage & Gmail:** Optional idle nudge timer + generic
   `symphony.send_email` MCP tool (`symphony/gardener.py`, controlled in **Config → Idle
   Backlog Triage** and **Config → Gmail**). When an enrolled, non-paused repository has
@@ -387,13 +385,6 @@ coordinator turn:
   references expand only in the generated coordinator MCP config. Servers with
   missing references are disabled. The `symphony` and `linear` names are
   reserved. Changes apply to new coordinator turns.
-- **OpenCode Go:** Stored in OpenCode's native PVC credential store under
-  `worker-data/opencode/opencode.db` (mode `0600`, with read-only recognition of
-  pre-migration `auth.json`), managed via `opencode auth --standalone` over
-  stdin so unrelated provider integrations survive restarts. Startup never reads
-  `OPENCODE_GO_API_KEY` from the environment. Mutations return `409` while a
-  worker is active; when unconfigured, queued work waits without consuming
-  attempts.
 - **Antigravity:** **Add account** runs `agy` headless with
   `DBUS_SESSION_BUS_ADDRESS=unix:path=<home>/.no-dbus` so `agy` writes
   `$HOME/.gemini/antigravity-cli/antigravity-oauth-token` (mode `0600`) on the
@@ -416,8 +407,7 @@ coordinator turn:
   skills, Clusterfork checkout, and installed home directory) with its name,
   description, and whether it is also exposed to workers.
 
-Symphony links `agents/AGENTS.md` into `worker-config/opencode/AGENTS.md` so
-OpenCode workers discover the shared defaults natively. The coordinator
+The coordinator
 discovers all bundled directories with a `SKILL.md`, preferring matching skills
 from the Clusterfork checkout on the PVC and preserving directories added
 directly to its home. Both worker tiers receive only the bundled `guaranine`
@@ -434,16 +424,12 @@ shorter than four characters are excluded from masking.
 ## 2-tier workers, auto-escalation, and shipping
 
 1. **Tier 1 (Coding):** Queued Linear `Todo` tasks default to the configured
-   Tier-1 worker model (`gemini-4-hydrogen-medium` via `agy`, switchable in
-   **Config → Worker Models** to any Antigravity model or OpenCode Go
-   `opencode-go/deepseek-v4.1-flash#max`) in a fresh Git worktree
+   Tier 1 worker model (`gemini-4-hydrogen-medium` via `agy`, switchable in
+   **Config → Models** to any Antigravity model) in a fresh Git worktree
    reset to `origin/main`. Both worker tiers have 30 minutes by default,
    45 minutes for 3-point issues, and 60 minutes for issues estimated at
-   5 points or more. OpenCode workers receive
-   Context7 (`https://mcp.context7.com/mcp`) and Exa (`https://mcp.exa.ai/mcp`)
-   remote MCP servers via `OPENCODE_CONFIG_CONTENT`, while built-in `websearch`,
-   `git push`, `gh pr create`, and subagents are denied. Worker environments
-   strip GitHub, Linear, OpenAI, OpenCode Go API key, webhook secret, and
+   5 points or more. Worker environments
+   strip GitHub, Linear, OpenAI, webhook secret, and
    internal Symphony bridge token variables. Targeted verification in
    `runs/<id>/checks.sh` is optional (run when present; omitted cleanly when no
    local checks apply).
@@ -462,9 +448,6 @@ shorter than four characters are excluded from masking.
      or weekly quota window has at most 20% remaining, auto-escalation is skipped
      and the task parks with the quota reason. The reserve check ignores quota
      snapshots two minutes old and windows past their reset time.
-   - If OpenCode Go fails with a provider auth/quota/rate-limit error (401/429),
-     Symphony sets `paused` and parks the task without wasting Antigravity
-     escalation quota. Use `/continue` after resolving the provider issue.
 3. **Auto-rebase push and CI:** When Tier 1 or Tier 2 passes, Symphony creates
    one squash commit. If `origin/main` advanced during the run, Symphony
    auto-rebases onto `origin/main` and re-runs optional `checks.sh` before
@@ -485,7 +468,7 @@ shorter than four characters are excluded from masking.
    its stopped task and repository alert badge without `/retry`.
 
 The container image installs `agy` (SHA512-verified from the official release
-manifest), pinned `@opencode/cli`, `pnpm`, `mermaid`, a pinned SHA256-verified
+manifest), `pnpm`, `mermaid`, a pinned SHA256-verified
 `kubectl` on the tool's private PATH, and pinned SHA256-verified
 `pixi` (caching into `worker-cache/` via `PIXI_CACHE_DIR` / `RATTLER_CACHE_DIR`
 for ephemeral user-space worker dependencies), `conky-all` + `fontconfig` +
@@ -567,9 +550,9 @@ Create the namespace and provide these Kubernetes secrets:
 | `symphony-webhook-serve` | Tailscale `serve.json` proxying only `/webhooks/linear/<LINEAR_WEBHOOK_PATH_TOKEN>` with Funnel enabled |
 
 Store input files outside this checkout with mode 0600. The Antigravity OAuth
-token (`home/.gemini/antigravity-cli/antigravity-oauth-token`), OpenCode Go
-credentials (`worker-data/opencode/opencode.db`), and Tailscale node identities
-live on their PVCs and persist across pod replacements; configure or rotate both
+token (`home/.gemini/antigravity-cli/antigravity-oauth-token`), Gmail App
+Password (`home/.gemini/antigravity-cli/symphony-gmail.json`), and Tailscale node identities
+live on their PVCs and persist across pod replacements; configure or rotate them
 through the Config dialog rather than Kubernetes secrets.
 
 ```bash
@@ -650,9 +633,9 @@ egress.
 
 Symphony exposes a private Tailscale-only voice-capture endpoint at
 `POST /api/intake` (loopback port `8080`, proxied only by the private Tailscale
-Serve sidecar—never on the public Funnel gateway). It runs the same Linear
-issue-creation agent (`symphony/linear-agent.md`, `symphony/linear-search.js`,
-OpenCode Go `deepseek-v4.1-flash#max`, and Linear MCP) as desktop hold-`/` so
+Serve sidecar—never on the public Funnel gateway). It runs the Linear
+issue-creation agent (`symphony/linear-agent.md`, Antigravity `agy` using the
+configured Tier 1 model or `SYMPHONY_INTAKE_MODEL`, and Linear MCP) so
 phone dictations match project discovery, deduplication, multi-issue splitting,
 explicit priority/estimate assignment, `Backlog` default, recent-request
 context, vocabulary hints, and clarifying follow-up questions even when the

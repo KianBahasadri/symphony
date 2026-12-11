@@ -339,7 +339,6 @@ class ChatBrowserTests(unittest.TestCase):
     @staticmethod
     def stub_config_fetch(page, agents=None, error="", config=None):
         cfg = config or {
-            "opencodeGo": {"configured": False, "malformed": False, "busy": False},
             "antigravity": {"signedIn": True, "account": {"type": "antigravity"}, "login": None, "busy": False},
         }
         page.evaluate("""({agents, html, error, cfg}) => {
@@ -2127,7 +2126,6 @@ class ChatBrowserTests(unittest.TestCase):
                     self.respond((ROOT / name).read_bytes(), content_type)
                 elif path == "/api/config":
                     self.respond(json.dumps({
-                        "opencodeGo": {"configured": False, "malformed": False, "busy": False},
                         "antigravity": {"signedIn": True, "account": {"type": "antigravity"}, "login": None, "busy": False},
                     }).encode(), "application/json; charset=utf-8")
                 elif path == "/api/agents":
@@ -2285,11 +2283,11 @@ class ChatBrowserTests(unittest.TestCase):
         finally:
             coarse.close()
 
-    def test_config_dialog_manages_opencode_go_and_antigravity_accounts(self):
+    def test_config_dialog_manages_gmail_and_antigravity_accounts(self):
         self.page.fill("#message", "Keep composer draft")
         self.page.evaluate("""() => {
           window.__cfg = {
-            opencodeGo: {configured: false, malformed: false, busy: false},
+            gmail: {configured: false, malformed: false, email: ""},
             antigravity: {signedIn: false, account: {}, accounts: [], login: null, busy: false},
           };
           window.__cfgPosts = [];
@@ -2300,14 +2298,16 @@ class ChatBrowserTests(unittest.TestCase):
               if ((options.method || "GET") === "POST") {
                 const body = JSON.parse(options.body);
                 window.__cfgPosts.push(body);
-                if (body.action === "set_opencode_key") {
+                if (body.action === "set_gmail_credentials") {
                   if (window.__failNextKey) {
                     window.__failNextKey = false;
                     return {ok: false, json: async () => ({error: "Rejected key."})};
                   }
-                  window.__cfg.opencodeGo.configured = true;
-                } else if (body.action === "clear_opencode_key") {
-                  window.__cfg.opencodeGo.configured = false;
+                  window.__cfg.gmail.configured = true;
+                  window.__cfg.gmail.email = body.email;
+                } else if (body.action === "clear_gmail_credentials") {
+                  window.__cfg.gmail.configured = false;
+                  window.__cfg.gmail.email = "";
                 } else if (body.action === "antigravity_login") {
                   window.__cfg.antigravity.login = {url: "https://accounts.google.com/o/oauth2/auth?fixture=1"};
                 } else if (body.action === "antigravity_complete_login") {
@@ -2355,17 +2355,18 @@ class ChatBrowserTests(unittest.TestCase):
         }""")
         self.page.locator("#config-open").click()
         self.page.wait_for_function(
-            "document.getElementById('config-opencode-status').textContent.includes('Not configured.')")
-        self.page.fill("#config-opencode-key", "canary-bad")
-        self.page.locator("#config-opencode-save").click()
+            "document.getElementById('config-gmail-status').textContent.includes('Not configured.')")
+        self.page.fill("#config-gmail-email", "kian@example.test")
+        self.page.fill("#config-gmail-password", "canary-bad-pw")
+        self.page.locator("#config-gmail-save").click()
         self.page.wait_for_function(
-            "document.getElementById('config-opencode-feedback').textContent.includes('Rejected key.')")
-        self.assertEqual(self.page.input_value("#config-opencode-key"), "canary-bad")
-        self.page.fill("#config-opencode-key", "canary-good")
-        self.page.locator("#config-opencode-save").click()
+            "document.getElementById('config-gmail-feedback').textContent.includes('Rejected key.')")
+        self.assertEqual(self.page.input_value("#config-gmail-password"), "canary-bad-pw")
+        self.page.fill("#config-gmail-password", "canary-good-pw")
+        self.page.locator("#config-gmail-save").click()
         self.page.wait_for_function(
-            "document.getElementById('config-opencode-status').textContent.includes('API key configured on PVC.')")
-        self.assertEqual(self.page.input_value("#config-opencode-key"), "")
+            "document.getElementById('config-gmail-status').textContent.includes('Connected as kian@example.test.')")
+        self.assertEqual(self.page.input_value("#config-gmail-password"), "")
         self.page.locator("#config-antigravity-signin").click()
         self.page.wait_for_function(
             "document.getElementById('config-antigravity-login').hidden === false")
@@ -3245,7 +3246,6 @@ class ChatBrowserTests(unittest.TestCase):
               return {ok: true, json: async () => ({
                 control: {state: "running", holding: false, activeWork: {}},
                 appearance: {showTimestamps: Boolean(body.showTimestamps), theme: body.theme || "system"},
-                opencodeGo: {configured: true, malformed: false, busy: false},
                 antigravity: {signedIn: true, busy: false, account: {name: "Main"}, accounts: []},
                 coordinatorSecrets: [], customMcpServers: {},
               })};
@@ -3476,7 +3476,6 @@ class ChatBrowserTests(unittest.TestCase):
                   {name: "guaranine", description: "Cluster context for K3s.", scope: "coordinator + workers"},
                   {name: "linear", description: "Workspace issue conventions.", scope: "coordinator"},
                 ],
-                opencodeGo: {configured: true, malformed: false, busy: false},
                 antigravity: {signedIn: true, account: {name: "kian"}, accounts: [], login: null, busy: false},
               })};
             }

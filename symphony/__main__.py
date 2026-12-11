@@ -33,9 +33,9 @@ from .issue_details import coordinator_markdown, issue_details, markdown, open_a
 from .metrics import render_metrics
 from .preview import TASK_ID_RE, byte_range, open_video
 from .runner import (
-    BusyError, DISPATCH_TIER_PREFIX, LAST_STOP_OUTCOME_KEY, OPENCODE_WORKER_MODELS,
+    BusyError, DISPATCH_TIER_PREFIX, LAST_STOP_OUTCOME_KEY,
     PREVIEW_CLOSE_PHASES, Runner, STOPPED_PHASES, TIER1_MODEL_SETTING, TIER2_MODEL_SETTING,
-    is_opencode_model, open_blockers, rules_state, shared_agents,
+    open_blockers, rules_state, shared_agents,
 )
 from .services import (
     CLOSED_STATES, ISSUE_ID, CreatedIssueError, Linear, estimate_scale, has_preview_label, proposed_plan, with_plan,
@@ -65,8 +65,6 @@ TEXT_LIMIT = 23000
 APPEARANCE_THEMES = {"system", "light", "dark"}
 SYNTAX_THEMES = {"neutral", "github", "nord"}
 CONFIG_ACTION_FIELDS = {
-    "set_opencode_key": {"action", "apiKey"},
-    "clear_opencode_key": {"action"},
     "set_worker_models": {"action", "coordinator", "tier1", "tier2"},
     "set_gmail_credentials": {"action", "email", "appPassword"},
     "clear_gmail_credentials": {"action"},
@@ -355,7 +353,7 @@ class Symphony:
         self.updates = UpdateChecker()
         self.update_override = None
         self.version = web_version()
-        self.intake = IntakeService(root, self.runner, self.linear.bearer_token)
+        self.intake = IntakeService(root, self.runner, self.linear.bearer_token, coordinator=self.coordinator)
         self.active_intakes = 0
         self.gardener = BacklogGardener(self)
         self.runner.on_issue_done = self.gardener.notify_autonomous_completion
@@ -1219,10 +1217,6 @@ class Symphony:
             coordinator_options.append({"id": model_id, "label": label})
             options.append({"id": model_id, "label": label, "provider": "antigravity"})
             seen.add(model_id)
-        for model_id, label in OPENCODE_WORKER_MODELS.items():
-            if model_id not in seen:
-                options.append({"id": model_id, "label": label, "provider": "opencode"})
-                seen.add(model_id)
         coordinator = self.coordinator.current_model()
         if coordinator and all(item["id"] != coordinator for item in coordinator_options):
             coordinator_options.append({"id": coordinator, "label": coordinator})
@@ -1230,8 +1224,7 @@ class Symphony:
         tier2 = self.runner.tier_model("tier2")
         for current in (tier1, tier2):
             if current and current not in seen:
-                provider = "opencode" if is_opencode_model(current) else "antigravity"
-                options.append({"id": current, "label": current, "provider": provider})
+                options.append({"id": current, "label": current, "provider": "antigravity"})
                 seen.add(current)
         return {
             "coordinator": coordinator,
@@ -1254,7 +1247,6 @@ class Symphony:
             "coordinatorSecrets": sorted(self.coordinator.coordinator_secrets),
             "customMcpServers": self.coordinator.custom_mcp_servers,
             "skills": self.coordinator.available_skills(),
-            "opencodeGo": {**self.runner.opencode_go_status(), "busy": self.runner.opencode_go_busy()},
             "antigravity": {
                 "signedIn": bool(self.coordinator.account),
                 "account": dict(self.coordinator.account_info),
@@ -1319,11 +1311,6 @@ class Symphony:
             self.runner.job(self.gardener.run_triage_once(manual=True))
         elif action == "gardener_poll_replies":
             self.runner.job(self.gardener.poll_replies_once())
-        elif action == "set_opencode_key":
-            await self.runner.set_opencode_go_key(body["apiKey"])
-            self.runner.wake.set()
-        elif action == "clear_opencode_key":
-            await self.runner.clear_opencode_go_key()
         elif action == "antigravity_login":
             async with asyncio.timeout(50), self.auth_config_lock:
                 await self.start_antigravity_login()
@@ -1587,7 +1574,7 @@ class Symphony:
         session_id = body.get("sessionId")
         if session_id is not None:
             if not isinstance(session_id, str) or not INTAKE_SESSION_ID_RE.fullmatch(session_id.strip()):
-                raise ValueError("sessionId must be a valid OpenCode session identifier.")
+                raise ValueError("sessionId must be a valid intake session identifier.")
             session_id = session_id.strip()
         question = body.get("question")
         if question is not None:

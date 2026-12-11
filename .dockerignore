@@ -6,7 +6,6 @@
 !symphony/
 !symphony/*.py
 !symphony/linear-agent.md
-!symphony/linear-search.js
 !symphony/requirements.txt
 !symphony/web/
 !symphony/web/**

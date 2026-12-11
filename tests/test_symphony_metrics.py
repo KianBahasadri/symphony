@@ -69,28 +69,16 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('symphony_metric_available{metric="pvc_disk"} 0\n', no_disk)
         self.assertNotIn("symphony_pvc_bytes_total", no_disk)
 
-    async def test_opencode_worker_records_step_finish_tokens_and_cost(self):
+    async def test_worker_records_tokens_and_cost_metrics(self):
         self._insert_task("KIAN-1", phase="working", attempts=1)
-        artifacts = self.runner.artifacts("KIAN-1")
-        artifacts.mkdir(parents=True)
-
-        worker_script = (
-            "import json; "
-            "print(json.dumps({'type':'step_finish','sessionID':'ses_w1',"
-            "'part':{'messageID':'m1','reason':'tool-calls',"
-            "'tokens':{'input':120,'output':30,'total':150},'cost':0.0025}})); "
-            "print(json.dumps({'type':'step_finish','sessionID':'ses_w1',"
-            "'part':{'messageID':'m2','reason':'stop',"
-            "'tokens':{'input':80,'output':20}}}))"
+        self.runner.record_token_usage(
+            "worker", REPO, "gemini-4-hydrogen-medium",
+            input_tokens=120, output_tokens=30, total_tokens=150, cost_usd=0.0025,
         )
-        with (artifacts / "worker.log").open("wb") as log:
-            await self.runner.run_opencode(
-                "KIAN-1",
-                [sys.executable, "-c", worker_script, "--model", "opencode-go/deepseek-v4.1-flash#max"],
-                self.root,
-                os.environ,
-                log,
-            )
+        self.runner.record_token_usage(
+            "worker", REPO, "gemini-4-hydrogen-medium",
+            input_tokens=80, output_tokens=20, total_tokens=None, cost_usd=None,
+        )
 
         rows = self.runner.rows("SELECT * FROM token_usage ORDER BY id")
         self.assertEqual(len(rows), 2)
@@ -103,15 +91,15 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
 
         text = render_metrics(self.app)
         self.assertIn(
-            f'symphony_tokens_total{{source="worker",repo="{REPO}",model="opencode-go/deepseek-v4.1-flash#max",direction="input"}} 200\n',
+            f'symphony_tokens_total{{source="worker",repo="{REPO}",model="gemini-4-hydrogen-medium",direction="input"}} 200\n',
             text,
         )
         self.assertIn(
-            f'symphony_tokens_total{{source="worker",repo="{REPO}",model="opencode-go/deepseek-v4.1-flash#max",direction="output"}} 50\n',
+            f'symphony_tokens_total{{source="worker",repo="{REPO}",model="gemini-4-hydrogen-medium",direction="output"}} 50\n',
             text,
         )
         self.assertIn(
-            f'symphony_estimated_spend_usd_total{{source="worker",repo="{REPO}",model="opencode-go/deepseek-v4.1-flash#max"}} 0.0025\n',
+            f'symphony_estimated_spend_usd_total{{source="worker",repo="{REPO}",model="gemini-4-hydrogen-medium"}} 0.0025\n',
             text,
         )
         self.assertIn('symphony_metric_available{metric="worker_tokens"} 1\n', text)

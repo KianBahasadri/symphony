@@ -36,8 +36,8 @@ from symphony.mcp_bridge import handle_message as mcp_handle_message
 from symphony.preview import PENDING_VIDEO, VIDEO_KEEP, VIDEO_LIMIT, VIDEO_NAME, WEBM_HEADER, open_video, prune_videos
 from symphony.runner import (
     AGENTS_BYTES, BusyError, CLOSED_IN_LINEAR_DETAIL, DISPATCH_TIER_PREFIX, ESCALATION_MODEL as RUNNER_ESCALATION_MODEL,
-    NOTES_LINES, OPENCODE_FLASH_MODEL, TIER1_MODEL_SETTING, TIER2_MODEL_SETTING, WORKER_MODEL,
-    Runner, install_agent_instructions, shared_agents, worker_prompt,
+    NOTES_LINES, TIER1_MODEL_SETTING, TIER2_MODEL_SETTING, WORKER_MODEL,
+    Runner, shared_agents, worker_prompt,
 )
 from symphony.services import (
     CreatedIssueError, Linear, ci_workflows, estimate_scale, git as symphony_git,
@@ -117,117 +117,6 @@ class LinearFixture:
         self.state = entry["state"]
 
 
-FAKE_OPENCODE = r"""#!/usr/bin/env python3
-import json
-import os
-from pathlib import Path
-import re
-import sqlite3
-import sys
-import time
-
-if len(sys.argv) >= 3 and sys.argv[1] == "auth":
-    sub = sys.argv[2]
-    data_dir = Path(os.environ["XDG_DATA_HOME"]) / "opencode"
-    data_dir.mkdir(parents=True, exist_ok=True)
-    db_path = data_dir / "opencode.db"
-    fresh = not db_path.exists()
-    con = sqlite3.connect(db_path)
-    con.execute('''CREATE TABLE IF NOT EXISTS credential (
-        id TEXT PRIMARY KEY, integration_id TEXT, label TEXT NOT NULL,
-        value TEXT NOT NULL, connector_id TEXT, method_id TEXT,
-        active INTEGER, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL
-    )''')
-    legacy = data_dir / "auth.json"
-    if fresh and legacy.is_file():
-        for integ, entry in json.loads(legacy.read_text()).items():
-            if isinstance(entry, dict) and entry.get("key"):
-                con.execute(
-                    "INSERT OR IGNORE INTO credential VALUES (?,?,?,?,NULL,NULL,1,0,0)",
-                    (f"cred_{integ}", integ, "API key", json.dumps({"type": "key", "key": entry["key"]})),
-                )
-        con.commit()
-    pos = [a for a in sys.argv[3:] if not a.startswith("-")]
-    if sub == "export":
-        target = pos[0] if pos else None
-        q = "SELECT id, integration_id, label, active, value FROM credential"
-        rows = con.execute(q + (" WHERE integration_id=?" if target else ""), (target,) if target else ()).fetchall()
-        print(json.dumps([{"id": r[0], "integrationID": r[1], "label": r[2], "active": bool(r[3]), "value": json.loads(r[4])} for r in rows]))
-    elif sub == "import":
-        for item in json.loads(sys.stdin.read()):
-            con.execute(
-                "INSERT OR IGNORE INTO credential VALUES (?,?,?,?,NULL,NULL,1,0,0)",
-                (item["id"], item["integrationID"], item.get("label", "API key"), json.dumps(item["value"])),
-            )
-        con.commit()
-    elif sub == "logout":
-        con.execute("DELETE FROM credential WHERE integration_id=? AND id=?", (pos[0], pos[1]))
-        con.commit()
-    con.close()
-    os.chmod(db_path, 0o600)
-    sys.exit(0)
-
-prompt = sys.argv[-1]
-match = re.search(r"Implement ([A-Z]+-\d+) ", prompt)
-issue_id = match.group(1) if match else "KIAN-101"
-workspace = Path(os.environ["FIXTURE_ROOT"]) / "runs" / issue_id
-workspace.mkdir(parents=True, exist_ok=True)
-config = json.loads(os.environ.get("OPENCODE_CONFIG_CONTENT", "{}"))
-agents_path = Path(os.environ["XDG_CONFIG_HOME"]) / "opencode" / "AGENTS.md"
-agents = agents_path.read_text() if agents_path.is_file() else None
-assert "Do not push, change Linear, or open a pull request." in prompt
-assert sys.argv[sys.argv.index("--model") + 1] == "opencode-go/deepseek-v4.1-flash#max"
-assert "GITHUB_TOKEN" not in os.environ
-with (workspace / "worker-envs.jsonl").open("a") as stream:
-    stream.write(json.dumps({
-        "args": sys.argv,
-        "config": config,
-        "github": "GITHUB_TOKEN" in os.environ,
-        "gh": "GH_TOKEN" in os.environ,
-        "linear": "LINEAR_API_KEY" in os.environ,
-        "openai": "OPENAI_API_KEY" in os.environ,
-        "api_key": "OPENCODE_GO_API_KEY" in os.environ,
-        "webhook": "LINEAR_WEBHOOK_SECRET" in os.environ,
-        "webhook_path": "LINEAR_WEBHOOK_PATH_TOKEN" in os.environ,
-        "internal": "SYMPHONY_INTERNAL_TOKEN" in os.environ,
-        "agents": agents,
-    }) + "\n")
-
-if os.environ.get("FIXTURE_FLASH_SLEEP"):
-    Path("flash-dirty.txt").write_text("dirty-from-flash\n")
-    time.sleep(float(os.environ["FIXTURE_FLASH_SLEEP"]))
-
-print(json.dumps({"type": "text", "sessionID": "ses_fixture"}))
-print(json.dumps({
-    "type": "step_finish", "sessionID": "ses_fixture",
-    "part": {"tokens": {"input": 100, "output": 20, "total": 120}, "cost": 0.001},
-}))
-
-if os.environ.get("FIXTURE_FLASH_429"):
-    print(json.dumps({"type": "error", "error": {"type": "provider.api", "message": "Rate limited", "status": 429}}))
-    sys.exit(1)
-if os.environ.get("FIXTURE_FLASH_ERROR"):
-    Path("flash-dirty.txt").write_text("dirty-from-flash\n")
-    print(json.dumps({"type": "error", "error": {"type": "provider.network", "message": os.environ["FIXTURE_FLASH_ERROR"]}}))
-    sys.exit(1)
-
-if not os.environ.get("FIXTURE_NO_CHANGES"):
-    Path("verified.txt").write_text(os.environ.get("FIXTURE_CONTENT", "Tested\n"))
-if os.environ.get("FIXTURE_DIRTY_FILE"):
-    Path("flash-dirty.txt").write_text("dirty-from-flash\n")
-if not os.environ.get("FIXTURE_SKIP_NOTES"):
-    notes = os.environ.get("FIXTURE_NOTES", "None")
-    if not notes.endswith("\n"):
-        notes += "\n"
-    (workspace / "notes.md").write_text(notes)
-if os.environ.get("FIXTURE_BLOCK"):
-    (workspace / "blocked.txt").write_text(os.environ["FIXTURE_BLOCK"])
-    sys.exit(0)
-if not os.environ.get("FIXTURE_SKIP_CHECKS"):
-    checks = "echo flash-check-fail; exit 2\n" if os.environ.get("FIXTURE_CHECKS_FAIL") else 'test "$(cat verified.txt)" = Tested\n'
-    (workspace / "checks.sh").write_text(checks)
-"""
-
 FAKE_AGY = r"""#!/usr/bin/env python3
 import json
 import os
@@ -252,7 +141,11 @@ with (fixture_root / "agy-calls.jsonl").open("a") as stream:
         "cwd": os.getcwd(),
         "dbus": os.environ.get("DBUS_SESSION_BUS_ADDRESS", ""),
         "github": "GITHUB_TOKEN" in os.environ,
+        "gh": "GH_TOKEN" in os.environ,
         "linear": "LINEAR_API_KEY" in os.environ,
+        "openai": "OPENAI_API_KEY" in os.environ,
+        "webhook": "LINEAR_WEBHOOK_SECRET" in os.environ,
+        "webhook_path": "LINEAR_WEBHOOK_PATH_TOKEN" in os.environ,
         "internal": "SYMPHONY_INTERNAL_TOKEN" in os.environ,
         "pythonpath": os.environ.get("PYTHONPATH", ""),
         "account": json.loads(token_path.read_text()).get("email") if token_path.exists() else "",
@@ -300,7 +193,7 @@ if "Prior Tier 1 failure receipt" in prompt:
     match = re.search(r"Implement ([A-Z]+-\d+) ", prompt)
     issue_id = match.group(1) if match else "KIAN-101"
     workspace = fixture_root / "runs" / issue_id
-    # Prove cold reset wiped any dirty file left by Tier-1.
+    # Prove cold reset wiped any dirty file left by Tier 1.
     assert not Path("flash-dirty.txt").exists(), "Worktree was not cold-reset before escalation!"
     (workspace / "escalation-prompt.txt").write_text(prompt)
     Path("verified.txt").write_text("Escalated\n")
@@ -326,13 +219,44 @@ if prompt.startswith("Implement ") and "in this Git worktree" in prompt:
     match = re.search(r"Implement ([A-Z]+-\d+) ", prompt)
     issue_id = match.group(1) if match else "KIAN-101"
     workspace = fixture_root / "runs" / issue_id
-    Path("verified.txt").write_text(os.environ.get("FIXTURE_AGY_WORKER_CONTENT", "AgyWorker\n"))
-    if os.environ.get("FIXTURE_AGY_WORKER_BLOCK"):
-        (workspace / "blocked.txt").write_text(os.environ["FIXTURE_AGY_WORKER_BLOCK"])
-    elif os.environ.get("FIXTURE_AGY_WORKER_CHECKS_FAIL"):
-        (workspace / "checks.sh").write_text("exit 1\n")
-    elif not os.environ.get("FIXTURE_AGY_WORKER_SKIP_CHECKS"):
-        (workspace / "checks.sh").write_text('test -s verified.txt\n')
+    workspace.mkdir(parents=True, exist_ok=True)
+    agents_path = home / ".gemini" / "antigravity-cli" / "AGENTS.md"
+    agents = agents_path.read_text() if agents_path.is_file() else None
+    with (workspace / "worker-envs.jsonl").open("a") as stream:
+        stream.write(json.dumps({
+            "args": sys.argv,
+            "github": "GITHUB_TOKEN" in os.environ,
+            "gh": "GH_TOKEN" in os.environ,
+            "linear": "LINEAR_API_KEY" in os.environ,
+            "openai": "OPENAI_API_KEY" in os.environ,
+            "webhook": "LINEAR_WEBHOOK_SECRET" in os.environ,
+            "webhook_path": "LINEAR_WEBHOOK_PATH_TOKEN" in os.environ,
+            "internal": "SYMPHONY_INTERNAL_TOKEN" in os.environ,
+            "agents": agents,
+        }) + "\n")
+    if os.environ.get("FIXTURE_FLASH_SLEEP"):
+        Path("flash-dirty.txt").write_text("dirty-from-flash\n")
+        time.sleep(float(os.environ["FIXTURE_FLASH_SLEEP"]))
+    if os.environ.get("FIXTURE_FLASH_ERROR"):
+        Path("flash-dirty.txt").write_text("dirty-from-flash\n")
+        print(json.dumps({"event": "result", "result": {"status": "ERROR", "error": os.environ["FIXTURE_FLASH_ERROR"]}}), flush=True)
+        sys.exit(1)
+    if not os.environ.get("FIXTURE_NO_CHANGES"):
+        content = os.environ.get("FIXTURE_AGY_WORKER_CONTENT") or os.environ.get("FIXTURE_CONTENT", "Tested\n")
+        Path("verified.txt").write_text(content)
+    if os.environ.get("FIXTURE_DIRTY_FILE"):
+        Path("flash-dirty.txt").write_text("dirty-from-flash\n")
+    if not os.environ.get("FIXTURE_SKIP_NOTES"):
+        notes = os.environ.get("FIXTURE_NOTES", "None")
+        if not notes.endswith("\n"):
+            notes += "\n"
+        (workspace / "notes.md").write_text(notes)
+    if os.environ.get("FIXTURE_BLOCK") or os.environ.get("FIXTURE_AGY_WORKER_BLOCK"):
+        (workspace / "blocked.txt").write_text(os.environ.get("FIXTURE_BLOCK") or os.environ["FIXTURE_AGY_WORKER_BLOCK"])
+    elif os.environ.get("FIXTURE_CHECKS_FAIL") or os.environ.get("FIXTURE_AGY_WORKER_CHECKS_FAIL"):
+        (workspace / "checks.sh").write_text("echo flash-check-fail; exit 2\n")
+    elif not (os.environ.get("FIXTURE_SKIP_CHECKS") or os.environ.get("FIXTURE_AGY_WORKER_SKIP_CHECKS")):
+        (workspace / "checks.sh").write_text('test "$(cat verified.txt)" = Tested || test -s verified.txt\n')
     print(json.dumps({
         "event": "result",
         "result": {
@@ -379,10 +303,11 @@ class SymphonyTests(unittest.IsolatedAsyncioTestCase):
         self.remote = self.root / "remote.git"
         self.linear = LinearFixture()
         self.runner = Runner(self.root, self.linear)
-        auth = self.runner.opencode_auth_path()
-        auth.parent.mkdir(parents=True, exist_ok=True)
-        auth.write_text(json.dumps({"opencode-go": {"type": "api", "key": "fixture-opencode-key"}}))
-        auth.chmod(0o600)
+        worker_agy_home = self.root / "worker-agy-home"
+        worker_agy_home.mkdir()
+        self.seed_agy_token(worker_agy_home)
+        self.runner.escalator = Antigravity(self.runner, AsyncMock(), home_dir=worker_agy_home)
+        self.runner.escalator.read_account()
         self.addAsyncCleanup(self.close)
         self.repo = self.runner.repo_dir(REPO)
         self.repo.parent.mkdir(parents=True)
@@ -404,9 +329,6 @@ class SymphonyTests(unittest.IsolatedAsyncioTestCase):
 
         fake_bin = self.root / "bin"
         fake_bin.mkdir()
-        worker = fake_bin / "opencode"
-        worker.write_text(FAKE_OPENCODE)
-        worker.chmod(0o755)
         agy = fake_bin / "agy"
         agy.write_text(FAKE_AGY)
         agy.chmod(0o755)
@@ -419,7 +341,6 @@ class SymphonyTests(unittest.IsolatedAsyncioTestCase):
             "GITHUB_TOKEN": "fixture",
             "LINEAR_WEBHOOK_SECRET": "fixture-webhook-secret",
             "FIXTURE_ROOT": str(self.root),
-            "SYMPHONY_WORKER_MODEL": OPENCODE_FLASH_MODEL,
         })
         context.start()
         self.addCleanup(context.stop)
@@ -798,7 +719,7 @@ class SymphonyTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((tree / ".env").exists())
         self.assertEqual(redact(entries[0]["value"]), "[redacted]")
         self.assertEqual(redact("yep"), "yep")
-        self.assertNotIn("API_TOKEN", self.runner.opencode_auth_env())
+        self.assertNotIn("API_TOKEN", self.runner.worker_env())
         self.assertNotIn("API_TOKEN", app.coordinator.agy_env(worker=True))
 
     async def test_repo_env_clones_enrolled_repository_on_first_use(self):
@@ -999,7 +920,7 @@ spec:
         kube_env = {"KUBERNETES_SERVICE_HOST": "test", "KUBERNETES_SERVICE_PORT": "443",
                     "KUBECONFIG": "/protected", "SYMPHONY_TURN_ID": "turn", "POD_NAMESPACE": "symphony"}
         with patch.dict(os.environ, kube_env):
-            flash = self.runner.opencode_auth_env()
+            flash = self.runner.worker_env()
             hydrogen = agy.agy_env(worker=True)
             for env in (flash, hydrogen):
                 self.assertTrue(kube_env.keys().isdisjoint(env))
@@ -1139,7 +1060,7 @@ EMPTY= # comment
         with patch.dict(os.environ, {"CANARY": "ambient"}):
             self.assertEqual(agy.agy_env()["CANARY"], value)
             self.assertNotIn("CANARY", agy.agy_env(worker=True))
-            flash_env = app.runner.opencode_auth_env()
+            flash_env = app.runner.worker_env()
             self.assertNotIn("CANARY", flash_env)
             self.assertNotEqual(Path(flash_env["HOME"]), agy.home_dir)
         restarted = Antigravity(app.runner, app.tool, home_dir=agy.home_dir)
@@ -1208,7 +1129,7 @@ EMPTY= # comment
             "GITHUB_TOKEN": "gh-tok",
             "LINEAR_API_KEY": "lin-tok",
             "OPENAI_API_KEY": "oa-secret",
-            "OPENCODE_GO_API_KEY": "go-secret",
+            "LINEAR_OAUTH_CLIENT_SECRET": "oauth-secret",
             "LINEAR_WEBHOOK_SECRET": "wh-secret",
             "DISPLAY": ":0",
         }, clear=True):
@@ -1223,7 +1144,7 @@ EMPTY= # comment
         self.assertIn(str(Path(__file__).resolve().parents[1]), coord_env["PYTHONPATH"].split(os.pathsep))
         self.assertEqual(worker_env["HOME"], str(agy.worker_account_home("")))
         self.assertFalse((agy.worker_account_home("") / ".gemini" / "config" / "mcp_config.json").exists())
-        for secret in ("OPENAI_API_KEY", "OPENCODE_GO_API_KEY", "LINEAR_WEBHOOK_SECRET", "DISPLAY"):
+        for secret in ("OPENAI_API_KEY", "LINEAR_OAUTH_CLIENT_SECRET", "LINEAR_WEBHOOK_SECRET", "DISPLAY"):
             self.assertNotIn(secret, coord_env)
             self.assertNotIn(secret, worker_env)
         for secret in ("GITHUB_TOKEN", "GH_TOKEN", "LINEAR_API_KEY", "SYMPHONY_INTERNAL_TOKEN"):
@@ -2577,12 +2498,14 @@ EMPTY= # comment
             shared.write_text("# Shared\n\n- GLOBAL-LINK-RULE\n")
             with patch("symphony.runner.SHARED_AGENTS", shared):
                 runner = Runner(root / "data", self.linear)
+                agy = Antigravity(runner, AsyncMock(), home_dir=root / "home")
+                worker_home = agy._prepare_worker_home("")
             try:
-                path = root / "data/worker-config/opencode/AGENTS.md"
+                path = worker_home / ".gemini/antigravity-cli/AGENTS.md"
                 self.assertTrue(path.is_symlink())
                 self.assertEqual(path.resolve(), shared.resolve())
                 self.assertIn("GLOBAL-LINK-RULE", path.read_text())
-                self.assertFalse((root / "data/codex/AGENTS.md").exists())
+                self.assertFalse((root / "data/worker-config/opencode/AGENTS.md").exists())
             finally:
                 runner.db.close()
 
@@ -2856,9 +2779,11 @@ else:
                          ("Reopened", "New plan", 1))
 
     async def test_retry_in_progress_reconciles_and_dispatches_with_live_plan(self):
+        self.seed_agy_token()
         self.queue_linear_todo()
         self.runner.change(ISSUE, phase="parked", attempts=1)
         app = self.app()
+        app.coordinator.read_account()
         await app.handle(REPO, f"/retry {ISSUE}", f"/retry {ISSUE}")
         live = {
             "identifier": ISSUE, "title": "Updated title", "project": {"id": "project"},
@@ -3566,7 +3491,7 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
 
     # --- Unified Sequential Queue + 2-Tier Flash -> Hydrogen Pipeline ---
 
-    async def test_linear_todo_auto_queues_and_runs_flash_to_main_with_zero_agy_calls(self):
+    async def test_linear_todo_auto_queues_and_runs_tier1_to_main_without_escalating(self):
         self.seed_agy_token()
         app = self.app()
         await app.coordinator.connect()
@@ -3582,10 +3507,11 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
         self.assertFalse(self.runner.worktree(ISSUE).exists())
         task = self.runner.task(ISSUE)
         self.assertEqual((task["tier"], task["escalated"], task["detail"]), ("tier1", 0, "Done (Tier 1)."))
-        # Zero agy subprocess calls occurred!
-        self.assertFalse((self.root / "agy-calls.jsonl").exists())
+        calls = [json.loads(line) for line in (self.root / "agy-calls.jsonl").read_text().splitlines()]
+        self.assertEqual([c["args"][c["args"].index("--model") + 1] for c in calls], [WORKER_MODEL])
 
     async def test_run_and_create_issue_todo_create_linear_issues_and_ship_sequentially(self):
+        self.seed_agy_token()
         created = []
 
         async def create_linear(project_id, team_id, state_id, title, description, priority, estimate,
@@ -3613,6 +3539,7 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
             labels=[{"id": "preview", "name": "Preview"}],
             create=AsyncMock(side_effect=create_linear),
         )
+        app.coordinator.read_account()
         await app.handle(REPO, "/run Write one verification file.", "/run Write one verification file.", project="project")
         self.assertEqual(self.runner.task("KIAN-210")["phase"], "queued")
         self.assertFalse(self.runner.task("KIAN-210")["preview"])
@@ -3651,8 +3578,7 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
         self.assertEqual(self.runner.task(ISSUE)["check_exit"], 0)
         self.assertEqual(self.linear.state["name"], "Done")
 
-    async def record_fixture_preview(self, issue, args, cwd, env, log):
-        prompt = args[-1]
+    async def record_fixture_preview(self, issue, _repo, _model, prompt, cwd, _log, **_kwargs):
         self.assertIn("record_video_dir", prompt)
         artifacts = self.runner.artifacts(issue)
         if "Make the menu wider" in prompt:
@@ -3670,13 +3596,13 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
             self.queue_linear_todo(issue)
             original = self.git(self.remote, "rev-parse", "main")
 
-            async def opencode(_issue, args, cwd, _env, _log):
+            async def worker_run(_issue, _repo, _model, prompt, cwd, _log, **_kwargs):
                 live = await self.linear.issue(issue)
-                if "already verified changes" in args[-1]:
+                if "already verified changes" in prompt:
                     self.assertEqual((cwd / "verified.txt").read_text(), "Verified work\n")
                     (self.runner.artifacts(issue) / PENDING_VIDEO).write_bytes(WEBM_HEADER + b"fixture")
                 else:
-                    self.assertNotIn("record_video_dir", args[-1])
+                    self.assertNotIn("record_video_dir", prompt)
                     (cwd / "verified.txt").write_text("Verified work\n")
                     if from_refresh:
                         self.runner.sync_todo_issues([{"id": "project", "repo": REPO, "issues": [
@@ -3685,7 +3611,7 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
                     else:
                         live["labels"] = {"nodes": [{"name": "Preview"}]}
 
-            with patch.object(self.runner, "run_opencode", side_effect=opencode) as worker:
+            with patch.object(self.runner, "_execute_worker_model", side_effect=worker_run) as worker:
                 self.assertEqual(await self.runner.dispatch_queued(), [issue])
                 await self.phase("preview", issue=issue)
                 self.assertEqual(worker.await_count, 2)
@@ -3716,7 +3642,7 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
 
     async def test_preview_feedback_checks_remote_revision_before_starting_worker(self):
         issue = self.queue_task(REPO, "Change the menu", preview=True)["issue"]
-        with patch.object(self.runner, "run_opencode", self.record_fixture_preview):
+        with patch.object(self.runner, "_execute_worker_model", self.record_fixture_preview):
             await self.runner.dispatch_queued()
             await self.phase("preview", issue=issue)
         preview = self.runner.task(issue)
@@ -3729,7 +3655,7 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
         self.git(self.repo, "push", "origin", f"HEAD:refs/heads/{branch}")
         remote_head = self.git(self.remote, "rev-parse", branch)
 
-        with patch.object(self.runner, "run_opencode", AsyncMock()) as flash:
+        with patch.object(self.runner, "_execute_worker_model", AsyncMock()) as flash:
             self.assertEqual(await self.runner.dispatch_queued(), [issue])
             await asyncio.wait_for(self.runner.task_jobs[issue], 10)
         flash.assert_not_awaited()
@@ -3738,14 +3664,16 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
         self.assertEqual(self.git(self.remote, "rev-parse", branch), remote_head)
 
     async def test_preview_iteration_persists_releases_lock_and_approves_via_rebase_and_ci(self):
+        self.seed_agy_token()
         app = self.app()
+        app.coordinator.read_account()
         app.repos = {REPO: [{"id": "project", "name": "Fixture"}]}
         self.queue_linear_todo()
         live = await self.linear.issue(ISSUE)
         live["labels"] = {"nodes": [{"name": "Preview"}]}
         original = self.git(self.remote, "rev-parse", "main")
         ref = f"symphony/preview-{ISSUE}"
-        with patch.object(self.runner, "run_opencode", self.record_fixture_preview), \
+        with patch.object(self.runner, "_execute_worker_model", self.record_fixture_preview), \
              patch("symphony.runner.ci_runs", AsyncMock(return_value=[
                  {"path": ".github/workflows/test.yml", "status": "completed", "conclusion": "success"}])) as ci:
             self.assertEqual(await self.runner.dispatch_queued(), [ISSUE])
@@ -3815,12 +3743,14 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
                 "parent": None, "priority": priority, "estimate": estimate,
             }
 
+        self.seed_agy_token()
         app, _mocks = self.create_issue_fixture(
             labels=[{"id": "preview", "name": "Preview"}],
             create=AsyncMock(side_effect=create_preview),
         )
+        app.coordinator.read_account()
         await app.handle(REPO, "/preview Change the menu", "/preview Change the menu", project="project")
-        with patch.object(self.runner, "run_opencode", self.record_fixture_preview):
+        with patch.object(self.runner, "_execute_worker_model", self.record_fixture_preview):
             self.assertEqual(await self.runner.dispatch_queued(), ["KIAN-220"])
             await self.phase("preview", issue="KIAN-220")
             self.linear.configure(ISSUE, state={"name": "Todo", "type": "unstarted"}, labels=("Preview",))
@@ -3847,7 +3777,7 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
 
     async def test_preview_approval_conflict_retries_from_current_main(self):
         issue = self.queue_task(REPO, "Change the menu", preview=True)["issue"]
-        with patch.object(self.runner, "run_opencode", self.record_fixture_preview):
+        with patch.object(self.runner, "_execute_worker_model", self.record_fixture_preview):
             await self.runner.dispatch_queued()
             await self.phase("preview", issue=issue)
         (self.repo / "verified.txt").write_text("conflicts from main\n")
@@ -3862,14 +3792,17 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
         self.assertEqual(self.git(self.remote, "rev-parse", f"symphony/preview-{issue}"), revision)
         self.assertEqual(self.git(self.remote, "show", "main:verified.txt"), "conflicts from main")
 
-        async def reconcile(task_issue, args, cwd, env, log):
-            self.assertIn("Retry against current origin/main", args[-1])
+        async def reconcile(task_issue, repo, model, prompt, cwd, log, **kwargs):
+            self.assertIn("Retry against current origin/main", prompt)
             self.assertEqual((cwd / "verified.txt").read_text(), "conflicts from main\n")
-            await self.record_fixture_preview(task_issue, args, cwd, env, log)
+            await self.record_fixture_preview(task_issue, repo, model, prompt, cwd, log, **kwargs)
 
         current_main = self.git(self.remote, "rev-parse", "main")
-        await self.app().handle(REPO, f"/retry {issue}", f"/retry {issue}")
-        with patch.object(self.runner, "run_opencode", reconcile):
+        self.seed_agy_token()
+        retry_app = self.app()
+        retry_app.coordinator.read_account()
+        await retry_app.handle(REPO, f"/retry {issue}", f"/retry {issue}")
+        with patch.object(self.runner, "_execute_worker_model", reconcile):
             self.assertEqual(await self.runner.dispatch_queued(), [issue])
             await self.phase("preview", issue=issue)
         self.assertEqual(self.git(self.remote, "rev-parse", f"symphony/preview-{issue}^"), current_main)
@@ -3885,7 +3818,7 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
     async def test_preview_approval_rechecks_without_rebase_and_parks_on_failed_ci(self):
         self.queue_linear_todo()
         (await self.linear.issue(ISSUE))["labels"] = {"nodes": [{"name": "Preview"}]}
-        with patch.object(self.runner, "run_opencode", self.record_fixture_preview):
+        with patch.object(self.runner, "_execute_worker_model", self.record_fixture_preview):
             await self.runner.dispatch_queued()
             await self.phase("preview")
         revision = self.runner.task(ISSUE)["preview_revision"]
@@ -3893,7 +3826,7 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
         with patch("symphony.runner.ci_runs", AsyncMock(return_value=[{
             "path": ".github/workflows/test.yml", "status": "completed", "conclusion": "failure",
             "html_url": "https://github.com/owner/project/actions/runs/42",
-        }])), patch.object(self.runner, "has_opencode_go_key", return_value=False):
+        }])), patch.object(self.runner, "_can_dispatch_model", return_value=False):
             self.assertEqual(await self.runner.dispatch_queued(), [ISSUE])
             await self.phase("parked")
         self.assertIn("ended with failure", self.runner.task(ISSUE)["detail"])
@@ -3903,14 +3836,14 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
         landed = self.git(self.remote, "rev-parse", "main")
         self.assertEqual(landed, self.runner.task(ISSUE)["revision"])
 
-        async def repair(issue, args, cwd, env, log):
+        async def repair(issue, repo, model, prompt, cwd, log, **kwargs):
             self.assertEqual(self.git(cwd, "rev-parse", "HEAD"), landed)
             self.assertEqual((cwd / "verified.txt").read_text(), "first pass\n")
-            await self.record_fixture_preview(issue, args, cwd, env, log)
+            await self.record_fixture_preview(issue, repo, model, prompt, cwd, log, **kwargs)
             (cwd / "verified.txt").write_text("fixed CI\n")
 
         self.runner.retry(ISSUE)
-        with patch.object(self.runner, "run_opencode", repair):
+        with patch.object(self.runner, "_execute_worker_model", repair):
             self.assertEqual(await self.runner.dispatch_queued(), [ISSUE])
             await self.phase("preview")
         self.assertEqual(self.git(self.remote, "rev-parse", f"symphony/preview-{ISSUE}^"), landed)
@@ -3919,12 +3852,12 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
 
     async def test_parked_preview_feedback_retry_preserves_baseline_and_closes_cleanly(self):
         issue = self.queue_task(REPO, "Change the menu", preview=True)["issue"]
-        with patch.object(self.runner, "run_opencode", self.record_fixture_preview):
+        with patch.object(self.runner, "_execute_worker_model", self.record_fixture_preview):
             await self.runner.dispatch_queued()
             await self.phase("preview", issue=issue)
 
-        async def failed_feedback(task, args, cwd, env, log):
-            self.assertIn("Make the menu wider", args[-1])
+        async def failed_feedback(task, _repo, _model, prompt, cwd, _log, **_kwargs):
+            self.assertIn("Make the menu wider", prompt)
             self.assertEqual((cwd / "verified.txt").read_text(), "first pass\n")
             self.assertFalse((cwd / "main-only.txt").exists())
             (cwd / "verified.txt").write_text("incomplete change\n")
@@ -3938,7 +3871,7 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
         preview_branch = f"symphony/preview-{issue}"
         parked_branch = f"symphony/parked-{issue}"
         self.runner.preview_action(issue, revision, "feedback", "Make the menu wider")
-        with patch.object(self.runner, "run_opencode", failed_feedback):
+        with patch.object(self.runner, "_execute_worker_model", failed_feedback):
             await self.runner.dispatch_queued()
             await self.phase("parked", issue=issue)
             self.runner.retry(issue)
@@ -3958,7 +3891,7 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
         self.assertFalse((self.runner.artifacts(issue) / VIDEO_NAME).exists())
         self.assertNotIn(issue, [task["issue"] for task in self.runner.status()])
 
-    async def test_worker_env_strips_secrets_sets_mcp_and_denies_websearch_and_push(self):
+    async def test_worker_env_strips_secrets_and_loads_shared_agents(self):
         shared = self.root / "shared-AGENTS.md"
         shared.write_text("# Shared\n\n- GLOBAL-WORKER-RULE\n")
         self.queue_linear_todo(ISSUE)
@@ -3967,27 +3900,21 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
                  "GITHUB_TOKEN": "gh-secret",
                  "GH_TOKEN": "gh-cli-secret",
                  "LINEAR_API_KEY": "lin-secret",
+                 "LINEAR_OAUTH_CLIENT_SECRET": "oauth-secret",
                  "OPENAI_API_KEY": "oa-secret",
-                 "OPENCODE_GO_API_KEY": "go-secret",
                  "LINEAR_WEBHOOK_SECRET": "webhook-secret",
                  "LINEAR_WEBHOOK_PATH_TOKEN": "webhook-path-token-0123456789abcdef0123",
                  "SYMPHONY_INTERNAL_TOKEN": "internal-secret",
              }), \
              patch("symphony.runner.ci_runs", AsyncMock(return_value=[
                  {"path": ".github/workflows/test.yml", "status": "completed", "conclusion": "success"}])):
-            install_agent_instructions(self.root)
             await self.runner.dispatch_queued()
             await self.phase("done")
 
         record = json.loads((self.runner.artifacts(ISSUE) / "worker-envs.jsonl").read_text().splitlines()[0])
-        for key in ("github", "gh", "linear", "openai", "api_key", "webhook", "webhook_path", "internal"):
+        for key in ("github", "gh", "linear", "openai", "webhook", "webhook_path", "internal"):
             self.assertFalse(record[key], key)
         self.assertIn("GLOBAL-WORKER-RULE", record["agents"])
-        permissions = record["config"]["permissions"]
-        self.assertIn({"action": "websearch", "resource": "*", "effect": "deny"}, permissions)
-        self.assertIn({"action": "shell", "resource": "git push *", "effect": "deny"}, permissions)
-        self.assertIn({"action": "shell", "resource": "gh pr create *", "effect": "deny"}, permissions)
-        self.assertIn({"action": "subagent", "resource": "*", "effect": "deny"}, permissions)
 
     async def test_auto_rebase_pushes_cleanly_and_parks_on_merge_conflict(self):
         # 1. Clean auto-rebase when origin/main advances on a non-conflicting file.
@@ -4094,26 +4021,31 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
                 self.assertIn(f"Trigger: {expected_trigger}", esc_prompt)
                 self.assertIn("flash-dirty.txt", esc_prompt)
 
-        # Verify worker escalation agy call used ESCALATION_MODEL and stripped secrets.
+        # Verify worker Tier 1 -> Tier 2 agy calls used WORKER_MODEL -> ESCALATION_MODEL and stripped secrets.
         calls = [json.loads(line) for line in (self.root / "agy-calls.jsonl").read_text().splitlines()]
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(
+            [c["args"][c["args"].index("--model") + 1] for c in calls],
+            [WORKER_MODEL, ESCALATION_MODEL, WORKER_MODEL, ESCALATION_MODEL],
+        )
         for call_rec in calls:
-            self.assertEqual(call_rec["args"][call_rec["args"].index("--model") + 1], ESCALATION_MODEL)
             self.assertFalse(call_rec["github"])
             self.assertFalse(call_rec["linear"])
             self.assertFalse(call_rec["internal"])
 
     async def test_flash_timeout_parks_wip_and_hands_back_without_escalating(self):
+        self.seed_agy_token()
         app = self.app()
+        app.coordinator.read_account()
         issue = self.queue_task(REPO, "Slow task")["issue"]
-        self.runner.escalator = Mock()
-        with patch("symphony.runner.FLASH_TIMEOUT_SECONDS", 0.5), patch.dict(os.environ, {"FIXTURE_FLASH_SLEEP": "5"}):
+        with patch("symphony.runner.FLASH_TIMEOUT_SECONDS", 0.5), \
+             patch.dict(os.environ, {"FIXTURE_FLASH_SLEEP": "5"}), \
+             patch.object(self.runner, "run_tier_two", AsyncMock()) as tier2:
             await self.runner.dispatch_queued()
             await self.phase("parked", issue=issue)
         parked = self.runner.task(issue)
         self.assertEqual((parked["tier"], parked["trigger"], parked["attempts"]), ("tier1", "timeout", 1))
         self.assertEqual(self.git(self.remote, "show", f"symphony/parked-{issue}:flash-dirty.txt"), "dirty-from-flash")
-        self.runner.escalator.run_escalation_worker.assert_not_called()
+        tier2.assert_not_awaited()
         event, = self.runner.rows("SELECT detail FROM events WHERE delivered=0 AND issue=?", (issue,))
         self.assertIn("explicitly dispatch Tier 2", event["detail"])
         self.assertIn("flash-dirty.txt", event["detail"])
@@ -4145,11 +4077,11 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
     async def test_timeout_retry_auto_escalates_from_current_main(self):
         issue = self.queue_task(REPO, "Slow task")["issue"]
 
-        async def timeout(_issue, _args, cwd, _env, _log):
+        async def timeout(_issue, _repo, _model, _prompt, cwd, _log, **_kwargs):
             (cwd / "timeout.txt").write_text("Saved work")
             raise TimeoutError
 
-        with patch.object(self.runner, "run_opencode", timeout):
+        with patch.object(self.runner, "_execute_worker_model", timeout):
             await self.runner.dispatch_queued()
             await self.phase("parked", issue=issue)
         parked_head = self.git(self.remote, "rev-parse", f"symphony/parked-{issue}")
@@ -4163,44 +4095,46 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
             attempts.append((self.git(cwd, "rev-parse", "HEAD"), (cwd / "timeout.txt").exists(),
                              self.runner.task(issue)["branch"]))
 
-        async def fail_checks(_issue, _args, cwd, _env, _log):
+        async def run_worker(_issue, _repo, _prompt, cwd, _log, **kwargs):
             inspect_start(cwd)
-            (self.runner.artifacts(issue) / "checks.sh").write_text("exit 1")
+            if len(attempts) == 1:
+                (self.runner.artifacts(issue) / "checks.sh").write_text("exit 1")
 
-        async def escalate(_issue, _repo, _prompt, cwd, _log, *, timeout):
-            inspect_start(cwd)
-
-        self.runner.escalator = Mock(can_auto_escalate=Mock(return_value=(True, "")),
-                                     run_escalation_worker=AsyncMock(side_effect=escalate))
+        self.runner.escalator = Mock(
+            can_run_worker=Mock(return_value=(True, "")),
+            can_auto_escalate=Mock(return_value=(True, "")),
+            run_escalation_worker=AsyncMock(side_effect=run_worker),
+        )
         self.runner.retry(issue, tier="tier1")
-        with patch.object(self.runner, "run_opencode", fail_checks):
-            self.assertEqual(await self.runner.dispatch_queued(), [issue])
-            await asyncio.wait_for(self.runner.task_jobs[issue], 10)
+        self.assertEqual(await self.runner.dispatch_queued(), [issue])
+        await asyncio.wait_for(self.runner.task_jobs[issue], 10)
         self.assertEqual(attempts, [(parked_head, True, ""), (main_head, False, "")])
         self.assertEqual(self.runner.task(issue)["trigger"], "check_failed")
         self.assertEqual(self.runner.task(issue)["phase"], "done")
 
-    async def test_explicit_tier_two_retry_resumes_parked_timeout_without_flash(self):
+    async def test_explicit_tier_two_retry_resumes_parked_timeout_directly(self):
         app = self.app()
         issue = self.queue_task(REPO, "Parked task")["issue"]
         branch = f"symphony/parked-{issue}"
         (self.repo / "README.md").write_text("Saved work")
         self.git(self.repo, "commit", "-am", "Park the timed-out work")
         self.git(self.repo, "push", "origin", f"HEAD:refs/heads/{branch}")
-        self.runner.change(issue, phase="parked", trigger="timeout", tier="flash", branch=branch)
+        self.runner.change(issue, phase="parked", trigger="timeout", tier="tier1", branch=branch)
 
-        async def escalate(task, _repo, _prompt, cwd, _log, *, timeout):
+        async def escalate(task, _repo, _prompt, cwd, _log, **_kwargs):
             self.assertEqual((cwd / "README.md").read_text(), "Saved work")
             self.assertEqual(self.runner.task(task)["branch"], "")
 
-        self.runner.escalator = Mock(run_escalation_worker=AsyncMock(side_effect=escalate))
+        self.runner.escalator = Mock(
+            can_run_worker=Mock(return_value=(True, "")),
+            run_escalation_worker=AsyncMock(side_effect=escalate),
+        )
         await app.tool("retry_task", {"task_id": issue, "tier": "tier2", "direction": "Use the new API"})
-        with patch.object(self.runner, "run_opencode", AsyncMock()) as flash, \
-             patch.object(self.runner, "publish", AsyncMock()) as publish:
+        with patch.object(self.runner, "publish", AsyncMock()) as publish:
             self.assertEqual(await self.runner.dispatch_queued(), [issue])
             await asyncio.wait_for(self.runner.task_jobs[issue], 10)
-            flash.assert_not_awaited()
             publish.assert_awaited_once_with(issue)
+        self.assertEqual(self.runner.escalator.run_escalation_worker.await_count, 1)
         self.assertIn("Use the new API", self.runner.escalator.run_escalation_worker.await_args.args[2])
         self.assertEqual(self.runner.task(issue)["escalated"], 0)
 
@@ -4243,12 +4177,12 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
         branches = self.git(self.remote, "branch", "--list", "symphony/parked-*")
         self.assertEqual(branches, "")
 
-    async def test_quota_guard_and_provider_pause_prevent_unwanted_escalation(self):
+    async def test_quota_guard_prevents_unwanted_escalation(self):
         self.seed_agy_token()
         app = self.app()
         await app.coordinator.connect()
 
-        # 1. Antigravity quota <= 20% left -> skips Hydrogen escalation and parks cleanly.
+        # Antigravity quota <= 20% left -> skips Tier 2 escalation and parks cleanly.
         app.coordinator.rate_limits = {"5h": {"left": 15, "resetsAt": None}, "weekly": {"left": 80, "resetsAt": None}}
         app.coordinator.accounts[app.coordinator.active_account]["checkedAt"] = time.time()
         first = self.queue_task(REPO, "Low quota task")["issue"]
@@ -4257,17 +4191,6 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
             await self.phase("parked", issue=first)
         self.assertIn("Auto-escalation skipped", self.runner.task(first)["detail"])
         self.assertEqual(self.runner.task(first)["escalated"], 0)
-        self.assertFalse((self.root / "agy-calls.jsonl").exists())
-
-        # 2. OpenCode Go 429 pauses Go and parks WITHOUT wasting Antigravity escalation.
-        app.coordinator.rate_limits = {"5h": {"left": 90, "resetsAt": None}, "weekly": {"left": 90, "resetsAt": None}}
-        second = self.queue_task(REPO, "Throttled task")["issue"]
-        with patch.dict(os.environ, {"FIXTURE_FLASH_429": "1"}):
-            await self.runner.dispatch_queued()
-            await self.phase("parked", issue=second)
-        self.assertIn("OpenCode Go", self.runner.setting("paused"))
-        self.assertEqual(self.runner.task(second)["escalated"], 0)
-        self.assertFalse((self.root / "agy-calls.jsonl").exists())
 
     async def test_stats_and_retry_commands_report_and_requeue_tasks(self):
         app = self.app()
@@ -4323,10 +4246,9 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
             option_ids = {item["id"] for item in cfg["workerModels"]["options"]}
             coord_ids = {item["id"] for item in cfg["workerModels"]["coordinatorOptions"]}
             self.assertIn("gemini-4-neon-high", coord_ids)
-            self.assertNotIn(OPENCODE_FLASH_MODEL, coord_ids)
             self.assertIn("gemini-4-hydrogen-medium", option_ids)
             self.assertIn("gemini-4-neon-medium", option_ids)
-            self.assertIn(OPENCODE_FLASH_MODEL, option_ids)
+            self.assertTrue(all("/" not in mid for mid in option_ids))
 
             with self.assertRaisesRegex(ValueError, "Choose supported models"):
                 await app.update_config({
@@ -4338,14 +4260,15 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
             with self.assertRaisesRegex(ValueError, "Choose supported models"):
                 await app.update_config({
                     "action": "set_worker_models",
-                    "coordinator": OPENCODE_FLASH_MODEL,
+                    "coordinator": "opencode-go/deepseek-v4.1-flash#max",
                     "tier1": "gemini-4-hydrogen-medium",
                     "tier2": "gemini-4-neon-medium",
                 })
 
             # Run Tier 1 on default Hydrogen (Medium) -> passes directly via agy with secrets stripped.
             first = self.queue_task(REPO, "Implement default Tier-1 Hydrogen task")["issue"]
-            with patch("symphony.runner.ci_runs", AsyncMock(return_value=[
+            with patch.dict(os.environ, {"FIXTURE_AGY_WORKER_CONTENT": "AgyWorker\n"}), \
+                 patch("symphony.runner.ci_runs", AsyncMock(return_value=[
                 {"path": ".github/workflows/test.yml", "status": "completed", "conclusion": "success"},
             ])):
                 self.assertEqual(await self.runner.dispatch_queued(), [first])
@@ -4384,15 +4307,15 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
             updated = await app.update_config({
                 "action": "set_worker_models",
                 "coordinator": "gemini-4-neon-xhigh",
-                "tier1": OPENCODE_FLASH_MODEL,
+                "tier1": "gemini-4-hydrogen-high",
                 "tier2": "gemini-4-hydrogen-xhigh",
             })
             self.assertEqual(updated["workerModels"]["coordinator"], "gemini-4-neon-xhigh")
-            self.assertEqual(updated["workerModels"]["tier1"], OPENCODE_FLASH_MODEL)
+            self.assertEqual(updated["workerModels"]["tier1"], "gemini-4-hydrogen-high")
             self.assertEqual(updated["workerModels"]["tier2"], "gemini-4-hydrogen-xhigh")
             self.assertEqual(self.runner.setting("model"), "gemini-4-neon-xhigh")
             self.assertEqual(app.coordinator.current_model(), "gemini-4-neon-xhigh")
-            self.assertEqual(self.runner.setting(TIER1_MODEL_SETTING), OPENCODE_FLASH_MODEL)
+            self.assertEqual(self.runner.setting(TIER1_MODEL_SETTING), "gemini-4-hydrogen-high")
             self.assertEqual(self.runner.setting(TIER2_MODEL_SETTING), "gemini-4-hydrogen-xhigh")
 
     async def test_push_without_matching_workflows_finishes_immediately(self):
@@ -4421,9 +4344,11 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
         self.assertEqual(await ci_workflows(self.repo, base, head), [".github/workflows/test.yml"])
 
     async def test_draining_holds_new_dispatch_and_continue_clears_pause_only(self):
+        self.seed_agy_token()
         app = self.app()
+        app.coordinator.read_account()
         self.queue_linear_todo(ISSUE)
-        self.runner.save_setting("paused", "OpenCode Go: quota")
+        self.runner.save_setting("paused", "Provider quota pause")
         self.runner.draining = True
         await app.handle(REPO, "/continue", "/continue")
         self.assertEqual(self.runner.setting("paused"), "")
@@ -4485,142 +4410,6 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
                 """INSERT INTO tasks(issue,project,repo,title,plan,phase,updated)
                    VALUES ('KIAN-4','p','owner/a','D','P','parked',4)"""
             )
-
-    async def test_opencode_error_reporting_and_dispatch_pause(self):
-        self.queue_linear_todo(ISSUE)
-        expired = "This API key has expired."
-        throttled = "Too many requests."
-        quota = "OpenCode Go quota exhausted."
-        for payload, message, pauses in [
-            ({"type": "provider.auth", "message": expired, "status": 401}, expired, True),
-            ({"type": "provider.api", "message": throttled, "status": 429}, throttled, True),
-            ({"type": "provider.api", "message": quota}, quota, True),
-            ({"type": "provider.network"}, "provider.network", False),
-            ("Worker disconnected.", "Worker disconnected.", False),
-            (None, "OpenCode error", False),
-        ]:
-            with self.subTest(payload=payload):
-                self.runner.save_setting("paused", "")
-                event = json.dumps({"type": "error", "error": payload})
-                args = [sys.executable, "-c", f"print({event!r})"]
-                with (self.root / "worker.log").open("wb") as log:
-                    with self.assertRaises(RuntimeError) as failure:
-                        await self.runner.run_opencode(ISSUE, args, self.root, os.environ, log)
-                self.assertEqual(str(failure.exception), f"{message} See worker.log.")
-                self.assertEqual(self.runner.setting("paused"), f"OpenCode Go: {message}" if pauses else "")
-
-    async def test_opencode_go_pvc_credentials_lifecycle_and_admission_guards(self):
-        canary = "canary-opencode-secret-999"
-        replacement = "canary-opencode-secret-next"
-        auth = self.runner.opencode_auth_path()
-        db_path = self.runner.opencode_db_path()
-        auth.unlink()
-        self.assertEqual(self.runner.opencode_go_status(), {"configured": False, "malformed": False})
-
-        self.queue_linear_todo(ISSUE)
-        self.assertEqual(await self.runner.dispatch_queued(), [])
-
-        auth.parent.mkdir(parents=True, exist_ok=True)
-        auth.write_text(json.dumps({"anthropic": {"type": "api", "key": "keep-other-provider"}}))
-        await self.runner.set_opencode_go_key(f"  {canary}  ")
-        self.assertEqual(db_path.stat().st_mode & 0o777, 0o600)
-        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        try:
-            creds = {r[0]: json.loads(r[1])["key"] for r in con.execute(
-                "SELECT integration_id, value FROM credential"
-            ).fetchall()}
-        finally:
-            con.close()
-        self.assertEqual(creds, {"anthropic": "keep-other-provider", "opencode-go": canary})
-
-        app = self.app()
-        cfg = await app.config_state()
-        self.assertEqual(cfg["opencodeGo"], {"configured": True, "malformed": False, "busy": False})
-        self.assertNotIn(canary, json.dumps(cfg))
-
-        self.runner.save_setting("paused", "Existing pause reason")
-        await app.update_config({"action": "set_opencode_key", "apiKey": replacement})
-        self.assertEqual(self.runner.setting("paused"), "Existing pause reason")
-
-        await app.update_config({"action": "clear_opencode_key"})
-        with patch.dict(os.environ, {"OPENCODE_GO_API_KEY": "env-ignored-canary"}):
-            restarted = Runner(self.root, self.linear)
-            self.addCleanup(restarted.db.close)
-            self.assertFalse(restarted.has_opencode_go_key())
-            self.assertEqual(await restarted.dispatch_queued(), [])
-
-        # Active worker blocks key mutation with BusyError.
-        await app.update_config({"action": "set_opencode_key", "apiKey": canary})
-        with self.runner.db:
-            self.runner.db.execute("UPDATE tasks SET phase='working' WHERE issue=?", (ISSUE,))
-        self.assertTrue(self.runner.opencode_go_busy())
-        with self.assertRaises(BusyError):
-            await app.update_config({"action": "clear_opencode_key"})
-
-    async def test_pinned_opencode_reads_pvc_auth_and_ignores_env(self):
-        real_path = os.pathsep.join(
-            entry for entry in os.environ["PATH"].split(os.pathsep) if Path(entry) != self.root / "bin"
-        )
-        opencode_bin = shutil.which("opencode", path=real_path)
-        if not opencode_bin:
-            self.skipTest("OpenCode CLI is required for PVC store verification.")
-
-        seen_auth = []
-
-        class ProbeHandler(http.server.BaseHTTPRequestHandler):
-            def log_message(self, *_):
-                pass
-
-            def do_POST(self):
-                seen_auth.append(self.headers.get("Authorization"))
-                body = b'{"error":{"message":"probe-stop"}}'
-                self.send_response(401)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ProbeHandler)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.addCleanup(server.shutdown)
-        self.addCleanup(server.server_close)
-
-        auth = self.runner.opencode_auth_path()
-        auth.unlink()
-        auth.parent.mkdir(parents=True, exist_ok=True)
-        auth.write_text(json.dumps({"anthropic": {"type": "api", "key": "preserve-unrelated"}}))
-        auth.chmod(0o600)
-
-        canary_1 = "canary-real-opencode-1"
-        canary_2 = "canary-real-opencode-2"
-        env = self.runner.opencode_auth_env()
-        env["HOME"] = str(self.root / "home")
-        env["PATH"] = real_path
-        env["OPENCODE_GO_API_KEY"] = "env-fallback-must-not-be-used"
-        env["OPENCODE_CONFIG_CONTENT"] = json.dumps({"provider": {"opencode-go": {
-            "options": {"baseURL": f"http://127.0.0.1:{server.server_port}/v1"},
-        }}})
-
-        with patch.dict(os.environ, {"PATH": real_path, "HOME": str(self.root / "home")}):
-            await self.runner.set_opencode_go_key(canary_1)
-            subprocess.run(
-                [opencode_bin, "run", "--standalone", "--auto", "--format", "json",
-                 "--model", "opencode-go/deepseek-v4.1-flash#max", "ping"],
-                env=env, capture_output=True, text=True, check=False, timeout=20,
-            )
-            self.assertIn(f"Bearer {canary_1}", seen_auth)
-            seen_auth.clear()
-
-            await self.runner.set_opencode_go_key(canary_2)
-            subprocess.run(
-                [opencode_bin, "run", "--standalone", "--auto", "--format", "json",
-                 "--model", "opencode-go/deepseek-v4.1-flash#max", "ping"],
-                env=env, capture_output=True, text=True, check=False, timeout=20,
-            )
-            self.assertIn(f"Bearer {canary_2}", seen_auth)
-            self.assertNotIn(f"Bearer {canary_1}", seen_auth)
-            await self.runner.clear_opencode_go_key()
-            self.assertFalse(self.runner.has_opencode_go_key())
 
     async def test_state_exposes_commit_or_static_asset_hash_version(self):
         sha = "a" * 40
@@ -4733,7 +4522,7 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
         app = self.app()
         app.repos = {REPO: [{"id": "project", "name": "Fixture"}]}
         self.queue_task(REPO, "Queued work")
-        with patch.object(self.runner, "has_opencode_go_key", return_value=True):
+        with patch.object(self.runner, "_can_dispatch_model", return_value=True):
             # Mark an active turn first so Pause enters draining state, then paused once idle.
             app.coordinator.turns[REPO] = "turn-active"
             cfg = await app.update_config({"action": "pause_symphony"})
@@ -4758,12 +4547,15 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
             # Simulate Symphony restart against the same SQLite DB.
             restarted_runner = Runner(self.root, self.linear)
             self.addCleanup(restarted_runner.db.close)
-            with patch.dict(os.environ, {"LINEAR_API_KEY": "fixture"}), \
-                 patch("symphony.__main__.Runner", return_value=restarted_runner):
+            with patch.dict(os.environ, {
+                "LINEAR_API_KEY": "fixture",
+                "LINEAR_OAUTH_CLIENT_ID": "",
+                "LINEAR_OAUTH_CLIENT_SECRET": "",
+            }), patch("symphony.__main__.Runner", return_value=restarted_runner):
                 restarted = Symphony(self.root)
             self.assertEqual(restarted_runner.manual_pause(), "paused")
             self.assertEqual((await restarted.config_state())["control"]["state"], "paused")
-            with patch.object(restarted_runner, "has_opencode_go_key", return_value=True):
+            with patch.object(restarted_runner, "_can_dispatch_model", return_value=True):
                 self.assertEqual(await restarted_runner.dispatch_queued(), [])
 
             # Resume explicitly releases manual pause and wakes dispatch.
@@ -5114,7 +4906,7 @@ class ChatHttpTests(unittest.TestCase):
         handler = self.get_handler("/api/config")
         handler.server = SimpleNamespace(app=SimpleNamespace(
             config_state=AsyncMock(return_value={
-                "opencodeGo": {"configured": True, "malformed": False, "busy": False},
+                "gmail": {"configured": True, "malformed": False, "email": "kian@example.test"},
                 "antigravity": {"signedIn": False, "account": {}, "login": None, "busy": False},
             }),
         ))
@@ -5138,10 +4930,10 @@ class ChatHttpTests(unittest.TestCase):
             h.do_POST()
             return h.send_response.call_args.args[0], h.wfile.getvalue().decode()
 
-        raw_ok = json.dumps({"action": "set_opencode_key", "apiKey": canary}).encode()
+        raw_ok = json.dumps({"action": "set_gmail_credentials", "email": "kian@example.test", "appPassword": canary}).encode()
         self.assertEqual(post(raw_ok, sym=None)[0], 403)
         self.assertEqual(post(raw_ok, origin="https://evil.example")[0], 403)
-        bad_json = b'{"action":"set_opencode_key","apiKey":"' + canary.encode()
+        bad_json = b'{"action":"set_gmail_credentials","appPassword":"' + canary.encode()
         status, body = post(bad_json)
         self.assertEqual(status, 400)
         self.assertNotIn(canary, body)
@@ -5243,46 +5035,6 @@ class ServeStartupTests(unittest.IsolatedAsyncioTestCase):
             ("127.0.0.1", 8080), ("0.0.0.0", 8081), ("0.0.0.0", 8082),
         ])
         self.assertIs(servers[2].handler, WebhookHandler)
-
-    async def test_serve_leaves_pvc_opencode_auth_untouched_when_env_canary_set(self):
-        class FakeServer:
-            def __init__(self, *_): self.app = None
-            def __enter__(self): return self
-            def __exit__(self, *_): return False
-            def serve_forever(self): pass
-            def shutdown(self): pass
-
-        class ImmediateEvent:
-            def set(self): pass
-            async def wait(self): return None
-
-        fake_app = SimpleNamespace(
-            runner=SimpleNamespace(jobs=set(), db=SimpleNamespace(close=Mock()), job=lambda c: c.close()),
-            coordinator=SimpleNamespace(close=AsyncMock()),
-            pump=AsyncMock(), start=AsyncMock(),
-        )
-        for existing in (None, '{"anthropic":{"type":"api","key":"keep"},"opencode-go":{"type":"api","key":"pvc-key"}}'):
-            temp = TemporaryDirectory()
-            self.addCleanup(temp.cleanup)
-            auth = Path(temp.name) / "worker-data/opencode/auth.json"
-            if existing is not None:
-                auth.parent.mkdir(parents=True, exist_ok=True)
-                auth.write_text(existing)
-            env = {
-                "SYMPHONY_DATA": temp.name,
-                "HOME": str(Path(temp.name) / "home"),
-                "LINEAR_API_KEY": "fixture",
-                "OPENCODE_GO_API_KEY": "env-canary-must-never-seed-or-overwrite",
-            }
-            with patch.dict(os.environ, env, clear=True), \
-                 patch("symphony.__main__.ThreadingHTTPServer", FakeServer), \
-                 patch("symphony.__main__.Symphony", return_value=fake_app), \
-                 patch("symphony.__main__.asyncio.Event", return_value=ImmediateEvent()):
-                await serve()
-            if existing is None:
-                self.assertFalse(auth.exists())
-            else:
-                self.assertEqual(auth.read_text(), existing)
 
 
 class WebhookTests(unittest.TestCase):
@@ -5525,6 +5277,7 @@ class SharedAgentsImageTests(unittest.TestCase):
         self.assertIn("RATTLER_CACHE_DIR=", dockerfile)
         self.assertIn("agy --version", dockerfile)
         self.assertNotIn("@openai/codex", dockerfile)
+        self.assertNotIn("@opencode/cli", dockerfile)
         ignore = (root / ".dockerignore").read_text()
         self.assertIn("!agents/", ignore)
         self.assertIn("!agents/AGENTS.md", ignore)
@@ -5532,9 +5285,9 @@ class SharedAgentsImageTests(unittest.TestCase):
         self.assertIn("!skills/**", ignore)
         self.assertIn("!symphony/*.py", ignore)
         self.assertIn("!symphony/linear-agent.md", ignore)
-        self.assertIn("!symphony/linear-search.js", ignore)
+        self.assertNotIn("linear-search.js", ignore)
         self.assertTrue((root / "symphony/linear-agent.md").is_file())
-        self.assertTrue((root / "symphony/linear-search.js").is_file())
+        self.assertFalse((root / "symphony/linear-search.js").exists())
         canonical = (root / "agents/AGENTS.md").read_text()
         self.assertIn("# Symphony global AGENTS.md", canonical)
         self.assertIn("billing", canonical)
@@ -5543,7 +5296,7 @@ class SharedAgentsImageTests(unittest.TestCase):
         self.assertIn("billing", INSTRUCTIONS)
         self.assertIn("sensitive security", INSTRUCTIONS)
 
-    def test_worker_prompts_and_opencode_skills_support_headless_and_pixi(self):
+    def test_worker_prompts_and_antigravity_skills_support_headless_and_pixi(self):
         from symphony.antigravity import INSTRUCTIONS
         from symphony.runner import escalation_prompt, worker_prompt
         row = {"issue": "KIAN-1", "title": "Fix overlay", "plan": "Render PNG"}
@@ -5558,13 +5311,17 @@ class SharedAgentsImageTests(unittest.TestCase):
 
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            from symphony.runner import install_agent_instructions
-            install_agent_instructions(root)
-            oc_skills = root / "worker-config" / "opencode" / "skills"
-            self.assertTrue((oc_skills / "guaranine").is_symlink())
-            self.assertTrue((oc_skills / "design-guide").is_symlink())
-            self.assertTrue((oc_skills / "design-guide/SKILL.md").is_file())
-            self.assertFalse((oc_skills / "linear").exists())
+            runner = Runner(root / "data", LinearFixture())
+            try:
+                agy = Antigravity(runner, AsyncMock(), home_dir=root / "home")
+                worker_home = agy._prepare_worker_home("")
+                worker_skills = worker_home / ".gemini" / "antigravity-cli" / "skills"
+                self.assertTrue((worker_skills / "guaranine").is_symlink())
+                self.assertTrue((worker_skills / "design-guide").is_symlink())
+                self.assertTrue((worker_skills / "design-guide/SKILL.md").is_file())
+                self.assertFalse((worker_skills / "linear").exists())
+            finally:
+                runner.db.close()
 
     def test_every_dockerfile_copy_source_is_allowed_by_dockerignore(self):
         root = Path(__file__).resolve().parents[1]
@@ -5628,11 +5385,11 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
             "LINEAR_API_KEY": "lin-intake-token",
             "LINEAR_OAUTH_CLIENT_ID": "",
             "LINEAR_OAUTH_CLIENT_SECRET": "",
-            "OPENCODE_GO_API_KEY": "go-intake-token",
             "HOME": str(self.home),
         })
         self.env_patch.start()
         self.app = Symphony(self.root / "data")
+        self.app.coordinator.account = "antigravity"
 
     async def asyncTearDown(self):
         self.app.runner.db.close()
@@ -5693,7 +5450,7 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
                 usage=((120, 45, 165, 0.002),),
             )
 
-        with patch.object(self.app.intake, "_run_opencode_intake", side_effect=fake_run):
+        with patch.object(self.app.intake, "_run_intake", side_effect=fake_run):
             result = await self.app.submit_intake({"text": "In Clusterfork add phone voice intake", "project": "Clusterfork"})
 
         self.assertTrue(result["ok"])
@@ -5704,9 +5461,10 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(observed["idle_during_run"])
         self.assertTrue(await self.app.idle())
         self.assertTrue(self.app.runner.issue_refresh.is_set())
-        # Verify worker-config/opencode/AGENTS.md is NOT loaded into intake XDG_CONFIG_HOME.
-        self.assertNotEqual(observed["env"]["XDG_CONFIG_HOME"], str(self.app.runner.directory / "worker-config"))
-        self.assertEqual(observed["env"]["XDG_DATA_HOME"], str(self.app.runner.directory / "worker-data"))
+        # Verify intake uses its own isolated HOME with only the linear MCP server.
+        self.assertEqual(observed["env"]["HOME"], str(self.app.intake.root / "home"))
+        mcp_cfg = json.loads((self.app.intake.root / "home/.gemini/config/mcp_config.json").read_text())
+        self.assertEqual(list(mcp_cfg["mcpServers"]), ["linear"])
         self.assertEqual(observed["env"]["LINEAR_API_KEY"], "lin-intake-token")
         self.assertIn("Suggested project (non-binding hint): Clusterfork", observed["prompt"])
         self.assertIn("Android HTTP Shortcuts", observed["prompt"])
@@ -5737,7 +5495,7 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
                 },),
             )
 
-        with patch.object(self.app.intake, "_run_opencode_intake", side_effect=fake_run):
+        with patch.object(self.app.intake, "_run_intake", side_effect=fake_run):
             first = await self.app.submit_intake({"text": "Fix the widget"})
             self.assertEqual(first["status"], "needs_reply")
             self.assertEqual(first["sessionId"], "ses_reply42")
@@ -5768,7 +5526,7 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
                 },),
             )
 
-        with patch.object(self.app.intake, "_run_opencode_intake", side_effect=fake_run):
+        with patch.object(self.app.intake, "_run_intake", side_effect=fake_run):
             # Missing X-Symphony header -> 403.
             handler, responses = self._post_intake({"text": "Hello"}, headers={"X-Symphony": "0"})
             handler.do_POST()
@@ -5807,33 +5565,29 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
     async def test_intake_response_parser_validates_urls_and_handles_errors(self):
         from symphony.intake import parse_intake_response
 
-        good_lines = [
-            json.dumps({"sessionID": "ses_abc123", "type": "tool_use", "part": {
-                "id": "call1", "tool": "hex_notify",
-                "state": {"status": "completed", "input": {
+        good_text = (
+            "Saved KIAN-10.\n```json\n"
+            + json.dumps({
+                "status": "completed",
+                "message": "Saved.",
+                "issues": [{
                     "title": "Created KIAN-10", "message": "Ok",
                     "url": "https://linear.app/team/issue/KIAN-10/test",
-                }},
-            }}),
-            json.dumps({"type": "text", "part": {"messageID": "m1", "text": "Saved."}}),
-            json.dumps({"type": "step_finish", "part": {"messageID": "m1", "reason": "stop", "tokens": {"input": 10, "output": 5, "total": 15}}}),
-        ]
-        parsed = parse_intake_response("\n".join(good_lines).encode("utf-8"))
+                }],
+            })
+            + "\n```"
+        )
+        parsed = parse_intake_response(good_text, session_id="conv-abc123", usage=((10, 5, 15, None),))
         self.assertIsNone(parsed.error)
-        self.assertEqual(parsed.session_id, "ses_abc123")
+        self.assertEqual(parsed.session_id, "conv-abc123")
         self.assertEqual(len(parsed.notifications), 1)
         self.assertEqual(parsed.usage, ((10, 5, 15, None),))
 
-        bad_url_lines = [
-            json.dumps({"type": "tool_use", "part": {
-                "id": "call2", "tool": "hex_notify",
-                "state": {"status": "completed", "input": {
-                    "title": "Bad", "message": "Bad", "url": "https://evil.example/issue/1",
-                }},
-            }}),
-            json.dumps({"type": "step_finish", "part": {"messageID": "m1", "reason": "stop"}}),
-        ]
-        bad = parse_intake_response("\n".join(bad_url_lines).encode("utf-8"))
+        bad_text = "```json\n" + json.dumps({
+            "status": "completed",
+            "issues": [{"title": "Bad", "message": "Bad", "url": "https://evil.example/issue/1"}],
+        }) + "\n```"
+        bad = parse_intake_response(bad_text, session_id="conv-abc123")
         self.assertIsNotNone(bad.error)
         self.assertEqual(bad.notifications, ())
 
@@ -5998,7 +5752,7 @@ class IntakeTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.dict(os.environ, {"SYMPHONY_NTFY_URL": "http://127.0.0.1:2586/symphony"}), \
              patch("symphony.intake.urllib.request.urlopen", side_effect=fake_urlopen), \
-             patch.object(self.app.intake, "_run_opencode_intake", side_effect=fake_run):
+             patch.object(self.app.intake, "_run_intake", side_effect=fake_run):
             await self.app.submit_intake({"text": "Wire ntfy"})
 
         self.assertEqual(len(sent), 1)

@@ -1,4 +1,4 @@
-"""Tailscale phone voice-intake service with desktop hold-/ Linear parity."""
+"""Tailscale phone voice-intake service powered by Antigravity and Linear MCP."""
 
 import asyncio
 import base64
@@ -9,32 +9,25 @@ import json
 import os
 from pathlib import Path
 import re
-import secrets
-import shutil
-import socket
 from tempfile import NamedTemporaryFile
-import time
 import urllib.error
 from urllib.parse import urlsplit
 import urllib.request
 from uuid import uuid4
 
-from .runner import OPENCODE_FLASH_MODEL, _opencode_step_usage
-from .services import stop_process
+from .runner import WORKER_MODEL
 
 
 ASSETS = Path(__file__).resolve().parent
-AGENT = "linear-issue"
-MCP_SERVER = "linear"
-MCP_STARTUP_SECONDS = 45
-MCP_POLL_SECONDS = 0.25
+LINEAR_MCP_URL = "https://mcp.linear.app/mcp"
 INTAKE_TIMEOUT_SECONDS = 180
 HISTORY_LIMIT = 50
 RECENT_CONTEXT_COUNT = 5
 RECENT_CONTEXT_AGE_SECONDS = 3600
 RECENT_CONTEXT_MAX_CHARS = 1500
 NTFY_TIMEOUT_SECONDS = 5
-SESSION_ID_RE = re.compile(r"ses_[A-Za-z0-9]+\Z")
+SESSION_ID_RE = re.compile(r"[A-Za-z0-9_-]{8,128}\Z")
+JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.I)
 HTTP_SHORTCUTS_VERSION = 90
 HTTP_SHORTCUTS_CATEGORY_ID = "c8f43b10-9a1e-4b2c-8d11-1a2b3c4d5e01"
 HTTP_SHORTCUTS_SHORTCUT_ID = "a7e29d44-5c3f-4a8e-9b21-2b3c4d5e6f02"
@@ -82,28 +75,6 @@ supplied by the user. An explicit zero estimate is valid only when the team
 allows it and the scope justifies it. Fill missing fields autonomously before
 implementation; missing metadata alone never requires human review.
 """
-MCP_TERMINAL_STATES = {
-    "connected": None,
-    "needs_auth": "Linear MCP needs authentication. Check LINEAR_API_KEY in Symphony.",
-    "failed": "Linear MCP failed to start on Symphony.",
-    "disabled": "Linear MCP is disabled in Symphony's intake workspace.",
-    "needs_client_registration": "Linear MCP requires client registration. Check LINEAR_API_KEY.",
-}
-LINEAR_WORKSPACE_CONFIG = {
-    "$schema": "https://opencode.ai/config.json",
-    "mcp": {
-        "servers": {
-            "linear": {
-                "type": "remote",
-                "url": "https://mcp.linear.app/mcp",
-                "headers": {
-                    "Authorization": "Bearer {env:LINEAR_API_KEY}",
-                },
-                "disabled": False,
-            },
-        },
-    },
-}
 
 
 @dataclass(frozen=True)
@@ -221,12 +192,6 @@ def http_shortcuts_export(origin, *, require_token=False):
     }
 
 
-def _free_port():
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
-        listener.bind(("127.0.0.1", 0))
-        return listener.getsockname()[1]
-
-
 def _write_private_json(path, payload):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with NamedTemporaryFile("w", encoding="utf-8", prefix=f".{path.name}-",
@@ -242,93 +207,45 @@ def _write_private_json(path, payload):
             temp_path.unlink(missing_ok=True)
 
 
-def _write_if_changed(path, content):
-    if path.is_file() and path.read_bytes() == content:
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile("wb", prefix=f".{path.name}-", dir=path.parent, delete=False) as temp:
-        temp_path = Path(temp.name)
-        try:
-            os.chmod(temp_path, 0o600)
-            temp.write(content)
-            temp.close()
-            temp_path.replace(path)
-        finally:
-            temp_path.unlink(missing_ok=True)
-
-
-def _mcp_servers_sync(url, password, timeout):
-    authorization = base64.b64encode(f"opencode:{password}".encode()).decode("ascii")
-    request = urllib.request.Request(
-        f"{url}/api/mcp",
-        headers={"Authorization": f"Basic {authorization}"},
-    )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        payload = json.load(response)
-    servers = payload.get("data") if isinstance(payload, dict) else None
-    if not isinstance(servers, list):
-        raise ValueError("Malformed MCP status response.")
-    return servers
-
-
-def _linear_mcp_state(servers):
-    for item in servers:
-        if isinstance(item, dict) and item.get("name") == MCP_SERVER:
-            status = item.get("status")
-            return status.get("status") if isinstance(status, dict) else None
-    return None
-
-
-def parse_intake_response(output, *, error=None):
-    text_parts = {}
-    final = session_id = reply_question = None
-    notifications, calls, usage = [], set(), []
-    for line in (output or b"").splitlines():
-        try:
-            event = json.loads(line)
-        except (ValueError, UnicodeError):
+def parse_intake_response(text, *, session_id=None, usage=(), error=None):
+    raw_text = text.decode("utf-8", errors="replace") if isinstance(text, (bytes, bytearray)) else str(text or "")
+    clean_session = session_id if (isinstance(session_id, str) and SESSION_ID_RE.fullmatch(session_id)) else None
+    if error:
+        return IntakeAgentResult(raw_text, clean_session, (), None, error, tuple(usage))
+    payload = None
+    fenced = JSON_FENCE_RE.findall(raw_text)
+    for candidate in reversed(fenced):
+        with suppress(ValueError):
+            parsed = json.loads(candidate)
+            if isinstance(parsed, dict):
+                payload = parsed
+                break
+    if payload is None:
+        stripped = raw_text.strip()
+        if stripped.startswith("{") and stripped.endswith("}"):
+            with suppress(ValueError):
+                parsed = json.loads(stripped)
+                if isinstance(parsed, dict):
+                    payload = parsed
+    if payload is None:
+        return IntakeAgentResult(
+            raw_text, clean_session, (), None,
+            "Antigravity finished without returning a structured JSON result.", tuple(usage),
+        )
+    reply_question = None
+    question = payload.get("question")
+    if isinstance(question, str) and question.strip():
+        reply_question = question.strip()
+    notifications = []
+    for item in payload.get("issues") or ():
+        if not isinstance(item, dict):
             continue
-        if not isinstance(event, dict):
-            continue
-        session = event.get("sessionID")
-        if isinstance(session, str) and SESSION_ID_RE.fullmatch(session):
-            session_id = session
-        part = event.get("part") or {}
-        event_type = event.get("type")
-        if event_type == "error":
-            error = error or "OpenCode reported an error while filing the Linear request."
-            continue
-        if event_type == "text":
-            msg_id = part.get("messageID")
-            if msg_id is not None and isinstance(part.get("text"), str):
-                text_parts.setdefault(msg_id, []).append(part["text"])
-            continue
-        if event_type == "step_finish":
-            final = part
-            step_usage = _opencode_step_usage(part)
-            if any(value is not None for value in step_usage):
-                usage.append(step_usage)
-            continue
-        if event_type != "tool_use" or part.get("tool") not in {"hex_notify", "hex_reply"}:
-            continue
-        state = part.get("state") or {}
-        call_id = part.get("id")
-        if state.get("status") != "completed" or call_id in calls:
-            continue
-        calls.add(call_id)
-        arguments = state.get("input") or {}
-        if part["tool"] == "hex_reply":
-            question = arguments.get("question")
-            if isinstance(question, str) and question.strip():
-                reply_question = question.strip()
-        elif linear_url(arguments.get("url")):
-            notifications.append(arguments)
+        if linear_url(item.get("url")):
+            notifications.append(item)
         else:
-            error = error or "OpenCode supplied an invalid Linear notification URL."
-    if final is None or final.get("reason") != "stop":
-        error = error or "OpenCode stopped before finishing the Linear request."
-    text = "".join(text_parts.get((final or {}).get("messageID"), []))
-    return IntakeAgentResult(text, session_id, tuple(notifications), reply_question, error, tuple(usage))
+            error = error or "Antigravity supplied an invalid Linear notification URL."
+    message = str(payload.get("message") or raw_text).strip()
+    return IntakeAgentResult(message, clean_session, tuple(notifications), reply_question, error, tuple(usage))
 
 
 def _ntfy_header_value(value):
@@ -354,45 +271,46 @@ def _push_ntfy_sync(url, token, title, body, click_url=""):
 
 
 class IntakeService:
-    """Handle phone voice-to-Linear requests with desktop hold-/ parity."""
+    """Handle phone voice-to-Linear requests using Antigravity and Linear MCP."""
 
-    def __init__(self, root, runner, linear_token_getter):
+    def __init__(self, root, runner, linear_token_getter, coordinator=None):
         self.runner = runner
         self._linear_token = linear_token_getter
+        self.coordinator = coordinator
         self.root = Path(root) / "intake"
         self.workspace = self.root / "workspace"
 
-    def _prepare_workspace(self):
+    def _prepare_workspace(self, linear_token):
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        for sub in ("workspace", "home", "config", "state"):
+        for sub in ("workspace", "home"):
             (self.root / sub).mkdir(mode=0o700, parents=True, exist_ok=True)
-        _write_if_changed(
-            self.workspace / "opencode.json",
-            (json.dumps(LINEAR_WORKSPACE_CONFIG, indent=2) + "\n").encode("utf-8"),
-        )
-        _write_if_changed(
-            self.workspace / ".opencode/agents/linear-issue.md",
-            (ASSETS / "linear-agent.md").read_bytes(),
-        )
-        _write_if_changed(
-            self.workspace / ".opencode/plugins/linear-search.js",
-            (ASSETS / "linear-search.js").read_bytes(),
-        )
+        intake_home = self.root / "home"
+        mcp_path = intake_home / ".gemini" / "config" / "mcp_config.json"
+        _write_private_json(mcp_path, {
+            "mcpServers": {
+                "linear": {
+                    "serverUrl": LINEAR_MCP_URL,
+                    "headers": {"Authorization": f"Bearer {linear_token}"},
+                },
+            },
+        })
+        if self.coordinator is not None:
+            token_src = getattr(self.coordinator, "token_path", None)
+            if token_src is not None and token_src.exists():
+                token_dst = intake_home / ".gemini" / "antigravity-cli" / token_src.name
+                token_dst.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                if not (token_dst.is_symlink() and token_dst.resolve() == token_src.resolve()):
+                    with suppress(OSError):
+                        token_dst.unlink(missing_ok=True)
+                        token_dst.symlink_to(token_src.resolve())
 
-    def _opencode_env(self, linear_token):
-        # Share worker-data so OpenCode reads the configured opencode-go key,
-        # but isolate HOME/XDG_CONFIG_HOME/XDG_STATE_HOME so worker-config/opencode/AGENTS.md
-        # (which forbids coding workers from modifying Linear) is never loaded.
-        env = self.runner.opencode_auth_env()
-        env["HOME"] = str(self.root / "home")
-        env["XDG_CONFIG_HOME"] = str(self.root / "config")
-        env["XDG_STATE_HOME"] = str(self.root / "state")
-        env["XDG_DATA_HOME"] = str(self.runner.directory / "worker-data")
+    def _intake_env(self, linear_token):
+        env = self.runner.worker_env()
+        intake_home = self.root / "home"
+        env["HOME"] = str(intake_home)
+        env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={intake_home}/.no-dbus"
         env["PWD"] = str(self.workspace)
         env["LINEAR_API_KEY"] = linear_token
-        if os.environ.get("OPENCODE_GO_API_KEY"):
-            env["OPENCODE_GO_API_KEY"] = os.environ["OPENCODE_GO_API_KEY"]
-        env.pop("HEX_LINEAR_ATTACHMENT_DIR", None)
         return env
 
     def load_history(self, limit=HISTORY_LIMIT):
@@ -486,13 +404,15 @@ class IntakeService:
         return "\n".join(lines)
 
     def build_prompt(self, request_id, transcript, *, project=None, question=None, session_id=None):
-        lines = [
+        lines = []
+        if not session_id:
+            lines.append((ASSETS / "linear-agent.md").read_text(encoding="utf-8").strip())
+            lines.append("")
+        lines += [
             ISSUE_METADATA_POLICY,
             f"Local date: {date.today().isoformat()}",
             f"Hex request: {request_id}",
-            "Preview only: false",
             "Foreground window: Android HTTP Shortcuts",
-            "Image use: none",
         ]
         if project:
             lines.append(f"Suggested project (non-binding hint): {project}")
@@ -519,89 +439,44 @@ class IntakeService:
         else:
             lines += ["\nVerbatim transcript", transcript]
         lines += [
-            "\nFor an essential missing detail, call hex_reply and wait for the answer in this session.",
-            "When finished, call hex_notify for each affected issue or project with its verified Linear URL.",
+            "\nEnd your response with a single ```json fenced block matching one of these shapes:",
+            '- Completed: {"status": "completed", "message": "brief summary", "issues": [{"title": "Created KIAN-123", "issueTitle": "...", "message": "...", "url": "https://linear.app/..."}]}',
+            '- Needs clarification: {"status": "needs_reply", "question": "one specific question", "issues": []}',
         ]
         return "\n".join(lines)
 
-    async def _wait_for_linear_mcp(self, server_proc, url, password):
-        deadline = time.monotonic() + MCP_STARTUP_SECONDS
-        responded = False
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                if responded:
-                    return "Linear MCP is not connected in Symphony's intake workspace."
-                return f"Linear MCP did not connect within {MCP_STARTUP_SECONDS} seconds."
-            if server_proc.returncode is not None:
-                return "OpenCode server exited before Linear MCP was ready."
-            try:
-                servers = await asyncio.to_thread(_mcp_servers_sync, url, password, max(1.0, min(remaining, 5.0)))
-            except (OSError, ValueError, urllib.error.URLError):
-                pass
-            else:
-                responded = True
-                state = _linear_mcp_state(servers)
-                if isinstance(state, str) and state in MCP_TERMINAL_STATES:
-                    return MCP_TERMINAL_STATES[state]
-            await asyncio.sleep(max(0.0, min(MCP_POLL_SECONDS, deadline - time.monotonic())))
-
-    async def _run_opencode_intake(self, prompt, env, *, model, session_id=None):
-        binary = shutil.which("opencode") or str(Path.home() / ".opencode/bin/opencode")
-        port = _free_port()
-        password = secrets.token_urlsafe(32)
-        server_url = f"http://127.0.0.1:{port}"
-        server_env = {**env, "OPENCODE_PASSWORD": password}
-        server_proc = await asyncio.create_subprocess_exec(
-            binary, "serve", "--hostname", "127.0.0.1", "--port", str(port),
-            cwd=str(self.workspace),
-            env=server_env,
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
-            start_new_session=True,
-        )
-        run_proc = None
-        output = b""
-        failure = None
+    async def _run_intake(self, prompt, env, *, model, session_id=None):
+        if self.coordinator is None:
+            return IntakeAgentResult("", session_id, (), error="Antigravity coordinator is unavailable.")
         try:
-            startup_error = await self._wait_for_linear_mcp(server_proc, server_url, password)
-            if startup_error:
-                return IntakeAgentResult("", None, (), error=startup_error)
-            command = [
-                binary, "run",
-                "--server", server_url,
-                "--agent", AGENT,
-                "--model", model,
-                "--format", "json",
-                "--title", "Symphony voice intake",
-                "--archived",
-            ]
-            if session_id:
-                command += ["--session", session_id]
-            run_proc = await asyncio.create_subprocess_exec(
-                *command,
-                cwd=str(self.workspace),
-                env=server_env,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                start_new_session=True,
+            raw = await self.coordinator.run_text_prompt(
+                prompt,
+                model=model,
+                timeout=INTAKE_TIMEOUT_SECONDS,
+                cwd=self.workspace,
+                env=env,
+                conv_id=session_id or "",
             )
-            try:
-                async with asyncio.timeout(INTAKE_TIMEOUT_SECONDS):
-                    output, _stderr = await run_proc.communicate(prompt.encode("utf-8"))
-            except TimeoutError:
-                failure = f"OpenCode voice intake timed out after {INTAKE_TIMEOUT_SECONDS} seconds."
-                await stop_process(run_proc)
-            else:
-                if run_proc.returncode:
-                    failure = f"OpenCode exited with status {run_proc.returncode}."
-        finally:
-            if run_proc is not None:
-                await stop_process(run_proc)
-            await stop_process(server_proc)
-        return parse_intake_response(output, error=failure)
+        except TimeoutError:
+            return IntakeAgentResult(
+                "", session_id, (), error=f"Voice intake timed out after {INTAKE_TIMEOUT_SECONDS} seconds.",
+            )
+        except (OSError, RuntimeError, ValueError) as error:
+            return IntakeAgentResult("", session_id, (), error=str(error) or "Antigravity voice intake failed.")
+        usage_dict = (raw or {}).get("usage")
+        usage = ()
+        if isinstance(usage_dict, dict):
+            usage = ((
+                usage_dict.get("input_tokens"),
+                usage_dict.get("output_tokens"),
+                usage_dict.get("total_tokens"),
+                None,
+            ),)
+        return parse_intake_response(
+            (raw or {}).get("text") or "",
+            session_id=(raw or {}).get("conversation_id") or session_id,
+            usage=usage,
+        )
 
     async def _maybe_notify_ntfy(self, title, body, click_url=""):
         ntfy_url = (os.environ.get("SYMPHONY_NTFY_URL") or "").strip()
@@ -614,12 +489,12 @@ class IntakeService:
     async def submit(self, text, *, project=None, session_id=None, question=None):
         linear_token = (self._linear_token() or "").strip()
         if not linear_token:
-            raise ValueError("LINEAR_API_KEY is not configured on Symphony.")
-        if not (self.runner.has_opencode_go_key() or os.environ.get("OPENCODE_GO_API_KEY")):
-            raise ValueError("Configure OpenCode Go in Symphony Config before using voice intake.")
-        self._prepare_workspace()
+            raise ValueError("Linear credentials are not configured on Symphony.")
+        if self.coordinator is None or not getattr(self.coordinator, "account", ""):
+            raise ValueError("Sign in to Antigravity in Symphony Config before using voice intake.")
+        self._prepare_workspace(linear_token)
         request_id = str(uuid4())
-        model = os.environ.get("SYMPHONY_INTAKE_MODEL") or OPENCODE_FLASH_MODEL
+        model = os.environ.get("SYMPHONY_INTAKE_MODEL") or self.runner.tier_model("tier1") or WORKER_MODEL
         prompt = self.build_prompt(
             request_id,
             text,
@@ -627,8 +502,8 @@ class IntakeService:
             question=question,
             session_id=session_id,
         )
-        env = self._opencode_env(linear_token)
-        result = await self._run_opencode_intake(prompt, env, model=model, session_id=session_id)
+        env = self._intake_env(linear_token)
+        result = await self._run_intake(prompt, env, model=model, session_id=session_id)
         for inp, out, total, cost in result.usage:
             self.runner.record_token_usage(
                 "intake", "", model,
@@ -637,7 +512,7 @@ class IntakeService:
         if result.error:
             raise RuntimeError(result.error)
         if not result.notifications and not result.reply_question:
-            raise RuntimeError("OpenCode finished without confirming a Linear result.")
+            raise RuntimeError("Antigravity finished without confirming a Linear result.")
         if result.notifications:
             self.record_history(request_id, text, project, result.notifications)
 

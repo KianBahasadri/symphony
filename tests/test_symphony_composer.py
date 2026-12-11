@@ -495,7 +495,7 @@ const doc = {
 let failNext = false;
 const posts = [];
 let state = {
-  opencodeGo: {configured: false, malformed: false, busy: false},
+  gmail: {configured: false, malformed: false, email: ""},
   antigravity: {signedIn: false, account: {}, login: null, busy: false},
 };
 const fetch = async (path, options = {}) => {
@@ -508,8 +508,14 @@ const fetch = async (path, options = {}) => {
       }
       const body = JSON.parse(options.body);
       posts.push(body);
-      if (body.action === "set_opencode_key") state.opencodeGo.configured = true;
-      if (body.action === "clear_opencode_key") state.opencodeGo.configured = false;
+      if (body.action === "set_gmail_credentials") {
+        state.gmail.configured = true;
+        state.gmail.email = body.email;
+      }
+      if (body.action === "clear_gmail_credentials") {
+        state.gmail.configured = false;
+        state.gmail.email = "";
+      }
       if (body.action === "antigravity_login") state.antigravity.login = {url: "https://example.test/auth"};
       if (body.action === "antigravity_cancel_login") state.antigravity.login = null;
       return {ok: true, json: async () => state};
@@ -525,24 +531,26 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
   draft.value = "Keep my draft";
   vm.runInContext('openConfig();', ctx);
   await new Promise((r) => setTimeout(r, 10));
-  const input = doc.getElementById("config-opencode-key");
+  doc.getElementById("config-gmail-email").value = "kian@example.test";
+  const input = doc.getElementById("config-gmail-password");
   input.value = "canary-bad-key";
   failNext = true;
-  await doc.getElementById("config-opencode-form").listeners.submit[0]({preventDefault() {}});
+  await doc.getElementById("config-gmail-form").listeners.submit[0]({preventDefault() {}});
   await new Promise((r) => setTimeout(r, 10));
-  const afterError = {value: input.value, feedback: doc.getElementById("config-opencode-feedback").textContent};
+  const afterError = {value: input.value, feedback: doc.getElementById("config-gmail-feedback").textContent};
   input.value = "canary-good-key";
-  await doc.getElementById("config-opencode-form").listeners.submit[0]({preventDefault() {}});
+  await doc.getElementById("config-gmail-form").listeners.submit[0]({preventDefault() {}});
   await new Promise((r) => setTimeout(r, 10));
-  const afterSave = {value: input.value, status: doc.getElementById("config-opencode-status").textContent};
-  input.value = "stray-unsaved";
+  const afterSave = {value: input.value, status: doc.getElementById("config-gmail-status").textContent};
+  const agyCode = doc.getElementById("config-antigravity-code");
+  agyCode.value = "stray-unsaved";
   vm.runInContext('closeConfig();', ctx);
-  const afterClose = input.value;
+  const afterClose = agyCode.value;
   vm.runInContext('openConfig();', ctx);
   await new Promise((r) => setTimeout(r, 10));
-  await doc.getElementById("config-opencode-clear").listeners.click[0]();
+  await doc.getElementById("config-gmail-clear").listeners.click[0]();
   await new Promise((r) => setTimeout(r, 10));
-  const afterClear = {status: doc.getElementById("config-opencode-status").textContent, draft: draft.value};
+  const afterClear = {status: doc.getElementById("config-gmail-status").textContent, draft: draft.value};
   console.log(JSON.stringify({posts, afterError, afterSave, afterClose, afterClear}));
 })();
 """
@@ -550,7 +558,7 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
         self.assertEqual(run.returncode, 0, run.stderr)
         result = json.loads(run.stdout)
         self.assertEqual(result["afterError"], {"value": "canary-bad-key", "feedback": "Rejected key."})
-        self.assertEqual(result["afterSave"], {"value": "", "status": "API key configured on PVC."})
+        self.assertEqual(result["afterSave"], {"value": "", "status": "Connected as kian@example.test."})
         self.assertEqual(result["afterClose"], "")
         self.assertEqual(result["afterClear"], {"status": "Not configured.", "draft": "Keep my draft"})
 
@@ -2181,7 +2189,6 @@ let serverControl = {
 };
 const configPayload = () => ({
   control: serverControl,
-  opencodeGo: {configured: true, malformed: false, busy: false},
   antigravity: {signedIn: true, account: {}, accounts: [], login: null, busy: false},
 });
 const fetch = async (path, options = {}) => {
