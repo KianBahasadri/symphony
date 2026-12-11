@@ -332,6 +332,18 @@
             <input id="config-gardener-autofix" type="checkbox" disabled>
             <span>Allow auto-dispatching obvious small Bugs (≤ 2 pts) to Tier 1</span>
           </label>
+          <label class="config-row" for="config-gardener-poll-minutes">
+            <span>Check interval (minutes)</span>
+            <input id="config-gardener-poll-minutes" type="number" min="1" max="60" value="2" disabled>
+          </label>
+          <label class="config-row" for="config-gardener-max-parallel">
+            <span>Max parallel projects</span>
+            <input id="config-gardener-max-parallel" type="number" min="1" max="10" value="1" disabled>
+          </label>
+          <label class="config-row" for="config-gardener-max-open-threads">
+            <span>Max open email threads per project</span>
+            <input id="config-gardener-max-open-threads" type="number" min="1" max="10" value="1" disabled>
+          </label>
           <label class="config-row" for="config-gardener-idle-minutes">
             <span>Idle wait before nudging (minutes)</span>
             <input id="config-gardener-idle-minutes" type="number" min="5" max="240" value="20" disabled>
@@ -342,7 +354,7 @@
           </label>
           <label class="config-row" for="config-gardener-email-limit">
             <span>Max emails per day</span>
-            <input id="config-gardener-email-limit" type="number" min="1" max="20" value="3" disabled>
+            <input id="config-gardener-email-limit" type="number" min="1" max="50" value="3" disabled>
           </label>
         </div>
         <div class="config-controls">

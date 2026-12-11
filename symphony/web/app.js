@@ -48,6 +48,9 @@ const configGardenerAutofix = byId("config-gardener-autofix");
 const configGardenerIdleMinutes = byId("config-gardener-idle-minutes");
 const configGardenerStaleDays = byId("config-gardener-stale-days");
 const configGardenerEmailLimit = byId("config-gardener-email-limit");
+const configGardenerPollMinutes = byId("config-gardener-poll-minutes");
+const configGardenerMaxParallel = byId("config-gardener-max-parallel");
+const configGardenerMaxOpenThreads = byId("config-gardener-max-open-threads");
 const configGardenerRun = byId("config-gardener-run");
 const configGardenerReplies = byId("config-gardener-replies");
 const configGardenerRecent = byId("config-gardener-recent");
@@ -839,7 +842,8 @@ function renderWorkerModelsConfig(workerModels) {
 function renderGardenerConfig(gardener) {
   if (!configGardenerEnabled) return;
   const controls = [
-    configGardenerEnabled, configGardenerAutofix, configGardenerIdleMinutes,
+    configGardenerEnabled, configGardenerAutofix, configGardenerPollMinutes,
+    configGardenerMaxParallel, configGardenerMaxOpenThreads, configGardenerIdleMinutes,
     configGardenerStaleDays, configGardenerEmailLimit,
     configGardenerRun, configGardenerReplies,
   ];
@@ -851,6 +855,9 @@ function renderGardenerConfig(gardener) {
   }
   configGardenerEnabled.checked = Boolean(gardener.enabled);
   configGardenerAutofix.checked = Boolean(gardener.autoFixBugs);
+  if (configGardenerPollMinutes) configGardenerPollMinutes.value = String(gardener.pollMinutes ?? 2);
+  if (configGardenerMaxParallel) configGardenerMaxParallel.value = String(gardener.maxParallel ?? 1);
+  if (configGardenerMaxOpenThreads) configGardenerMaxOpenThreads.value = String(gardener.maxOpenThreadsPerRepo ?? 1);
   configGardenerIdleMinutes.value = String(gardener.idleMinutes ?? 20);
   configGardenerStaleDays.value = String(gardener.staleDays ?? 3);
   configGardenerEmailLimit.value = String(gardener.dailyEmailLimit ?? 3);
@@ -5351,6 +5358,9 @@ function saveGardenerSettings() {
     action: "set_gardener_settings",
     enabled: Boolean(configGardenerEnabled?.checked),
     autoFixBugs: Boolean(configGardenerAutofix?.checked),
+    pollMinutes: Number.parseInt(configGardenerPollMinutes?.value || "2", 10),
+    maxParallel: Number.parseInt(configGardenerMaxParallel?.value || "1", 10),
+    maxOpenThreadsPerRepo: Number.parseInt(configGardenerMaxOpenThreads?.value || "1", 10),
     idleMinutes: Number.parseInt(configGardenerIdleMinutes?.value || "20", 10),
     staleDays: Number.parseInt(configGardenerStaleDays?.value || "3", 10),
     dailyEmailLimit: Number.parseInt(configGardenerEmailLimit?.value || "3", 10),
@@ -5358,7 +5368,8 @@ function saveGardenerSettings() {
   mutateConfig(payload, configGardenerFeedback, "Idle Backlog settings saved.");
 }
 for (const el of [
-  configGardenerEnabled, configGardenerAutofix, configGardenerIdleMinutes,
+  configGardenerEnabled, configGardenerAutofix, configGardenerPollMinutes,
+  configGardenerMaxParallel, configGardenerMaxOpenThreads, configGardenerIdleMinutes,
   configGardenerStaleDays, configGardenerEmailLimit,
 ]) {
   el?.addEventListener("change", saveGardenerSettings);

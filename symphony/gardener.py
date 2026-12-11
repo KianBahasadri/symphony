@@ -30,7 +30,6 @@ GMAIL_CONFIG_NAME = "symphony-gmail.json"
 SYMPHONY_ORIGIN_HEADER = "X-Symphony-Gardener"
 SYMPHONY_ORIGIN_VALUE = "outbound"
 
-GARDENER_POLL_SECONDS = 120
 GARDENER_QUOTA_RESERVE = 30
 GARDENER_MAX_AUTOFIX_ESTIMATE = 2
 
@@ -39,10 +38,16 @@ GARDENER_AUTOFIX_KEY = "gardener_auto_fix_bugs"
 GARDENER_STALE_DAYS_KEY = "gardener_stale_days"
 GARDENER_IDLE_MINUTES_KEY = "gardener_idle_minutes"
 GARDENER_EMAIL_LIMIT_KEY = "gardener_daily_email_limit"
+GARDENER_POLL_MINUTES_KEY = "gardener_poll_minutes"
+GARDENER_MAX_PARALLEL_KEY = "gardener_max_parallel"
+GARDENER_MAX_OPEN_THREADS_KEY = "gardener_max_open_threads"
 
 DEFAULT_STALE_DAYS = 3
 DEFAULT_IDLE_MINUTES = 20
 DEFAULT_DAILY_EMAIL_LIMIT = 3
+DEFAULT_POLL_MINUTES = 2
+DEFAULT_MAX_PARALLEL = 1
+DEFAULT_MAX_OPEN_THREADS = 1
 
 SENSITIVE_RE = re.compile(
     r"\b(billing|payment|invoice|credit\s*card|stripe|oauth\s*secret|api\s*key|credential|"
@@ -393,9 +398,19 @@ class BacklogGardener:
         self.gmail = GmailClient(gmail_path)
         self.active = False
         self.active_issue = ""
+        self._active_issues = set()
         self.last_run = 0.0
         self.last_error = ""
         self._lock = asyncio.Lock()
+        self._wake = asyncio.Event()
+
+    def _set_active_issue(self, issue_id, active):
+        if active:
+            self._active_issues.add(issue_id)
+        else:
+            self._active_issues.discard(issue_id)
+        self.active = bool(self._active_issues)
+        self.active_issue = ", ".join(sorted(self._active_issues))
 
     def settings(self):
         return {
@@ -404,7 +419,16 @@ class BacklogGardener:
             "staleDays": _bounded_int(self.runner.setting(GARDENER_STALE_DAYS_KEY), DEFAULT_STALE_DAYS, 1, 30),
             "idleMinutes": _bounded_int(self.runner.setting(GARDENER_IDLE_MINUTES_KEY), DEFAULT_IDLE_MINUTES, 5, 240),
             "dailyEmailLimit": _bounded_int(
-                self.runner.setting(GARDENER_EMAIL_LIMIT_KEY), DEFAULT_DAILY_EMAIL_LIMIT, 1, 20,
+                self.runner.setting(GARDENER_EMAIL_LIMIT_KEY), DEFAULT_DAILY_EMAIL_LIMIT, 1, 50,
+            ),
+            "pollMinutes": _bounded_int(
+                self.runner.setting(GARDENER_POLL_MINUTES_KEY), DEFAULT_POLL_MINUTES, 1, 60,
+            ),
+            "maxParallel": _bounded_int(
+                self.runner.setting(GARDENER_MAX_PARALLEL_KEY), DEFAULT_MAX_PARALLEL, 1, 10,
+            ),
+            "maxOpenThreadsPerRepo": _bounded_int(
+                self.runner.setting(GARDENER_MAX_OPEN_THREADS_KEY), DEFAULT_MAX_OPEN_THREADS, 1, 10,
             ),
         }
 
@@ -421,7 +445,10 @@ class BacklogGardener:
         for field, key, minimum, maximum in (
             ("staleDays", GARDENER_STALE_DAYS_KEY, 1, 30),
             ("idleMinutes", GARDENER_IDLE_MINUTES_KEY, 5, 240),
-            ("dailyEmailLimit", GARDENER_EMAIL_LIMIT_KEY, 1, 20),
+            ("dailyEmailLimit", GARDENER_EMAIL_LIMIT_KEY, 1, 50),
+            ("pollMinutes", GARDENER_POLL_MINUTES_KEY, 1, 60),
+            ("maxParallel", GARDENER_MAX_PARALLEL_KEY, 1, 10),
+            ("maxOpenThreadsPerRepo", GARDENER_MAX_OPEN_THREADS_KEY, 1, 10),
         ):
             if field in body:
                 val = body[field]
@@ -431,6 +458,7 @@ class BacklogGardener:
         if not updates:
             raise ValueError("Provide at least one setting to update.")
         self.runner.save_settings(updates)
+        self._wake.set()
         return self.state()
 
     def state(self):
@@ -466,7 +494,7 @@ class BacklogGardener:
         turn_ts = self.runner.rows("SELECT MAX(ended) AS ts FROM coordinator_turns WHERE repo=?", (repo,))[0]["ts"] or 0.0
         return max(float(task_ts), float(turn_ts))
 
-    def _repo_is_idle(self, repo, *, idle_seconds, ignore_idle_window=False):
+    def _repo_is_idle(self, repo, *, idle_seconds, max_open_threads=1, ignore_idle_window=False):
         if self.runner._repo_busy(repo):
             return False
         if self.runner.rows(
@@ -475,7 +503,10 @@ class BacklogGardener:
             return False
         if repo in self.app.busy_repos or self.app.repo_queues.get(repo):
             return False
-        if self.runner.rows("SELECT 1 FROM email_threads WHERE repo=? AND active=1 LIMIT 1", (repo,)):
+        open_threads = int(self.runner.rows(
+            "SELECT COUNT(*) AS n FROM email_threads WHERE repo=? AND active=1", (repo,),
+        )[0]["n"])
+        if open_threads >= max_open_threads:
             return False
         if not ignore_idle_window and idle_seconds > 0:
             last_activity = self._repo_last_activity(repo)
@@ -495,12 +526,14 @@ class BacklogGardener:
                 (issue_id, repo, str(issue_updated or ""), float(eligible_after), now),
             )
 
-    def _find_candidate(self, *, ignore_idle_window=False):
+    def _find_candidates(self, *, limit=1, ignore_idle_window=False):
         cfg = self.settings()
         snapshot = self.app.issue_snapshot or []
         now = time.time()
         idle_seconds = cfg["idleMinutes"] * 60
+        max_open_threads = cfg["maxOpenThreadsPerRepo"]
         seen_repos = set()
+        picked = []
         for project in snapshot:
             if not isinstance(project, dict) or project.get("paused"):
                 continue
@@ -508,7 +541,10 @@ class BacklogGardener:
             if not repo or repo in seen_repos:
                 continue
             seen_repos.add(repo)
-            if not self._repo_is_idle(repo, idle_seconds=idle_seconds, ignore_idle_window=ignore_idle_window):
+            if not self._repo_is_idle(
+                repo, idle_seconds=idle_seconds, max_open_threads=max_open_threads,
+                ignore_idle_window=ignore_idle_window,
+            ):
                 continue
             backlog = []
             for issue in project.get("issues") or []:
@@ -530,8 +566,10 @@ class BacklogGardener:
                 backlog.append((priority if priority > 0 else 99, identifier, issue))
             if backlog:
                 backlog.sort(key=lambda item: (item[0], item[1]))
-                return repo, backlog[0][2]
-        return None
+                picked.append((repo, backlog[0][2]))
+                if len(picked) >= limit:
+                    break
+        return picked
 
     async def send_email_tool(self, args):
         """Generic coordinator MCP tool: send or reply to a Gmail thread and track replies for this repo."""
@@ -587,6 +625,51 @@ class BacklogGardener:
         suffix = " (watching for reply)" if expect_reply else ""
         return f"Sent email '{subject}' to {sent['to']} (thread {sent['threadId']}){suffix}."
 
+    async def _nudge_one(self, repo, cached_issue, cfg):
+        identifier = cached_issue["identifier"]
+        self._set_active_issue(identifier, True)
+        marked_busy = False
+        try:
+            live = await self.linear.issue(identifier)
+            live_state = live.get("state") or {}
+            if live_state.get("name") != "Backlog" or live_state.get("type") != "backlog":
+                return {"status": "skipped", "issue": identifier, "detail": "Issue left Backlog."}
+            if open_blockers(live):
+                return {"status": "skipped", "issue": identifier, "detail": "Issue has open blockers."}
+            created_ts = _parse_iso_timestamp(live.get("createdAt") or cached_issue.get("createdAt"))
+            updated_ts = _parse_iso_timestamp(live.get("updatedAt") or cached_issue.get("updatedAt"))
+            ref_ts = created_ts or updated_ts or time.time()
+            age_days = max(0.0, (time.time() - ref_ts) / 86400.0)
+            eligible_after = (ref_ts + cfg["staleDays"] * 86400.0) if age_days < cfg["staleDays"] else 0.0
+            self._record_nudge(identifier, repo, live.get("updatedAt") or "", eligible_after=eligible_after)
+
+            gmail_ready = self.gmail.configured() and self._emails_sent_today() < cfg["dailyEmailLimit"]
+            self.app.busy_repos.add(repo)
+            marked_busy = True
+            self.runner.chat(
+                "system",
+                f"Idle Backlog check: sent {identifier} ({live.get('title')}) to coordinator.",
+                repo=repo,
+            )
+            prompt = build_idle_nudge_prompt(
+                live, repo,
+                age_days=age_days, stale_days=cfg["staleDays"],
+                allow_autofix=cfg["autoFixBugs"], gmail_ready=gmail_ready,
+            )
+            await self.app.respond(repo, prompt, (identifier,))
+            return {"status": "nudged", "issue": identifier, "repo": repo}
+        except (OSError, RuntimeError, TimeoutError, ValueError) as error:
+            self.last_error = redact(str(error))[:400]
+            if marked_busy:
+                self.runner.chat("system", f"Idle Backlog check for {identifier} failed: {self.last_error}", repo=repo)
+            return {"status": "error", "issue": identifier, "error": self.last_error}
+        finally:
+            if marked_busy:
+                self.app.busy_repos.discard(repo)
+                if self.app.repo_queues.get(repo) and not self.app._manual_pause():
+                    self.runner.wake.set()
+            self._set_active_issue(identifier, False)
+
     async def run_triage_once(self, *, manual=False):
         cfg = self.settings()
         if not manual and not cfg["enabled"]:
@@ -604,55 +687,22 @@ class BacklogGardener:
         async with self._lock:
             self.last_run = time.time()
             self.last_error = ""
-            candidate = self._find_candidate(ignore_idle_window=manual)
-            if candidate is None:
+            candidates = self._find_candidates(limit=cfg["maxParallel"], ignore_idle_window=manual)
+            if not candidates:
                 return {"status": "idle", "detail": "No eligible idle Backlog issues."}
-            repo, cached_issue = candidate
-            identifier = cached_issue["identifier"]
-            self.active = True
-            self.active_issue = identifier
-            marked_busy = False
-            try:
-                live = await self.linear.issue(identifier)
-                live_state = live.get("state") or {}
-                if live_state.get("name") != "Backlog" or live_state.get("type") != "backlog":
-                    return {"status": "skipped", "issue": identifier, "detail": "Issue left Backlog."}
-                if open_blockers(live):
-                    return {"status": "skipped", "issue": identifier, "detail": "Issue has open blockers."}
-                created_ts = _parse_iso_timestamp(live.get("createdAt") or cached_issue.get("createdAt"))
-                updated_ts = _parse_iso_timestamp(live.get("updatedAt") or cached_issue.get("updatedAt"))
-                ref_ts = created_ts or updated_ts or time.time()
-                age_days = max(0.0, (time.time() - ref_ts) / 86400.0)
-                eligible_after = (ref_ts + cfg["staleDays"] * 86400.0) if age_days < cfg["staleDays"] else 0.0
-                self._record_nudge(identifier, repo, live.get("updatedAt") or "", eligible_after=eligible_after)
-
-                gmail_ready = self.gmail.configured() and self._emails_sent_today() < cfg["dailyEmailLimit"]
-                self.app.busy_repos.add(repo)
-                marked_busy = True
-                self.runner.chat(
-                    "system",
-                    f"Idle Backlog check: sent {identifier} ({live.get('title')}) to coordinator.",
-                    repo=repo,
-                )
-                prompt = build_idle_nudge_prompt(
-                    live, repo,
-                    age_days=age_days, stale_days=cfg["staleDays"],
-                    allow_autofix=cfg["autoFixBugs"], gmail_ready=gmail_ready,
-                )
-                await self.app.respond(repo, prompt, (identifier,))
-                return {"status": "nudged", "issue": identifier, "repo": repo}
-            except (OSError, RuntimeError, TimeoutError, ValueError) as error:
-                self.last_error = redact(str(error))[:400]
-                if marked_busy:
-                    self.runner.chat("system", f"Idle Backlog check for {identifier} failed: {self.last_error}", repo=repo)
-                return {"status": "error", "issue": identifier, "error": self.last_error}
-            finally:
-                if marked_busy:
-                    self.app.busy_repos.discard(repo)
-                    if self.app.repo_queues.get(repo) and not self.app._manual_pause():
-                        self.runner.wake.set()
-                self.active = False
-                self.active_issue = ""
+            if len(candidates) == 1:
+                repo, cached_issue = candidates[0]
+                return await self._nudge_one(repo, cached_issue, cfg)
+            results = await asyncio.gather(*(self._nudge_one(repo, issue, cfg) for repo, issue in candidates))
+            nudged = [res for res in results if res.get("status") == "nudged"]
+            if nudged:
+                return {
+                    "status": "nudged",
+                    "issues": [res["issue"] for res in nudged],
+                    "repos": [res["repo"] for res in nudged],
+                    "results": results,
+                }
+            return results[0]
 
     async def poll_replies_once(self):
         if not self.gmail.configured():
@@ -696,8 +746,7 @@ class BacklogGardener:
                             "UPDATE email_threads SET last_message_id=?, rfc_message_id=?, active=0, updated=? WHERE thread_id=?",
                             (reply["messageId"], reply.get("rfcMessageId") or row["rfc_message_id"], time.time(), thread_id),
                         )
-                    self.active = True
-                    self.active_issue = issue_id or thread_id
+                    self._set_active_issue(issue_id or thread_id, True)
                     self.app.busy_repos.add(repo)
                     marked_busy = True
                     label = f"{issue_id} ({row['subject']})" if issue_id else row["subject"]
@@ -724,13 +773,17 @@ class BacklogGardener:
                         self.app.busy_repos.discard(repo)
                         if self.app.repo_queues.get(repo) and not self.app._manual_pause():
                             self.runner.wake.set()
-                    self.active = False
-                    self.active_issue = ""
+                    self._set_active_issue(issue_id or thread_id, False)
         return {"status": "ok", "processed": processed}
 
     async def loop(self):
         while True:
-            await asyncio.sleep(GARDENER_POLL_SECONDS)
+            self._wake.clear()
+            poll_seconds = self.settings()["pollMinutes"] * 60
+            with suppress(TimeoutError):
+                await asyncio.wait_for(self._wake.wait(), timeout=poll_seconds)
+            if self._wake.is_set():
+                continue
             with suppress(OSError, RuntimeError, TimeoutError, ValueError):
                 await self.poll_replies_once()
             with suppress(OSError, RuntimeError, TimeoutError, ValueError):

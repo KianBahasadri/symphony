@@ -454,16 +454,53 @@ class IdleNudgeAndEmailTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.app.idle())
         self.app.gardener.active = False
 
+    async def test_max_parallel_and_max_open_threads_settings(self):
+        repo2 = "owner/second"
+        (self.runner.repo_dir(repo2)).mkdir(parents=True, exist_ok=True)
+        issue1 = self.linear.add_issue("KIAN-240", title="First repo issue", labels=("Bug",), estimate=1)
+        issue2 = self.linear.add_issue("KIAN-241", title="Second repo issue", labels=("Bug",), estimate=1)
+        self.app.issue_snapshot = [
+            {"id": "p1", "name": "P1", "repo": REPO, "paused": False, "issues": [issue1]},
+            {"id": "p2", "name": "P2", "repo": repo2, "paused": False, "issues": [issue2]},
+        ]
+        self.app.gardener.save_settings({"maxParallel": 2, "maxOpenThreadsPerRepo": 2, "pollMinutes": 5})
+
+        # One open email thread in REPO still allows nudging REPO when maxOpenThreadsPerRepo == 2.
+        await self.app.tool("send_email", {
+            "repo": REPO, "issue_id": "KIAN-240", "subject": "Thread 1", "body": "Question 1", "expect_reply": True,
+        })
+        nudged = []
+
+        async def fake_respond(repo, _prompt, issues=()):
+            nudged.append((repo, issues))
+            return "completed"
+
+        with patch.object(self.app, "respond", side_effect=fake_respond):
+            res = await self.app.gardener.run_triage_once(manual=False)
+        self.assertEqual(res["status"], "nudged")
+        self.assertEqual(set(res["repos"]), {REPO, repo2})
+        self.assertEqual(set(res["issues"]), {"KIAN-240", "KIAN-241"})
+        self.assertEqual(len(nudged), 2)
+        self.assertFalse(self.app.gardener.active)
+
     async def test_config_actions_validate_and_persist_gardener_and_gmail(self):
         with self.assertRaisesRegex(ValueError, "staleDays"):
             await self.app.update_config({"action": "set_gardener_settings", "staleDays": 0})
+        with self.assertRaisesRegex(ValueError, "maxParallel"):
+            await self.app.update_config({"action": "set_gardener_settings", "maxParallel": 0})
+        with self.assertRaisesRegex(ValueError, "pollMinutes"):
+            await self.app.update_config({"action": "set_gardener_settings", "pollMinutes": 99})
         cfg = await self.app.update_config({
             "action": "set_gardener_settings",
             "enabled": True, "autoFixBugs": False, "staleDays": 5,
             "idleMinutes": 30, "dailyEmailLimit": 4,
+            "pollMinutes": 5, "maxParallel": 3, "maxOpenThreadsPerRepo": 2,
         })
         self.assertEqual(cfg["gardener"]["staleDays"], 5)
         self.assertEqual(cfg["gardener"]["idleMinutes"], 30)
+        self.assertEqual(cfg["gardener"]["pollMinutes"], 5)
+        self.assertEqual(cfg["gardener"]["maxParallel"], 3)
+        self.assertEqual(cfg["gardener"]["maxOpenThreadsPerRepo"], 2)
         self.assertFalse(cfg["gardener"]["autoFixBugs"])
 
         saved = await self.app.update_config({

@@ -1302,7 +1302,10 @@ class Symphony:
                 "Symphony Gmail integration is connected and ready for idle Backlog triage.",
             )
         elif action == "set_gardener_settings":
-            allowed = {"action", "enabled", "autoFixBugs", "staleDays", "idleMinutes", "dailyEmailLimit"}
+            allowed = {
+                "action", "enabled", "autoFixBugs", "staleDays", "idleMinutes",
+                "dailyEmailLimit", "pollMinutes", "maxParallel", "maxOpenThreadsPerRepo",
+            }
             if not set(body) <= allowed or len(body) < 2:
                 raise ValueError("Unsupported config fields.")
             self.gardener.save_settings(body)

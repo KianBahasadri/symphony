@@ -343,10 +343,11 @@ coordinator turn:
 - **Idle Backlog Triage & Gmail:** Optional idle nudge timer + generic
   `symphony.send_email` MCP tool (`symphony/gardener.py`, controlled in **Config → Idle
   Backlog Triage** and **Config → Gmail**). When an enrolled, non-paused repository has
-  no active worker, coordinator turn, or open email thread for the configured idle window
-  (default 20 minutes) and coordinator quota is above 30%, Symphony nudges the
-  repository's coordinator visibly inside its existing chat pane with the highest-priority
-  unblocked `Backlog` issue (skipping `Unsure`, deduplicated per `(issue, updatedAt)` in
+  no active worker, coordinator turn, or reached open-email-thread cap (default 1 per
+  repo) for the configured idle window (default 20 minutes) and coordinator quota is above
+  30%, Symphony nudges up to `maxParallel` (default 1) idle repositories every
+  `pollMinutes` (default 2 minutes) visibly inside each repository's existing chat pane
+  with its highest-priority unblocked `Backlog` issue (skipping `Unsure`, deduplicated per `(issue, updatedAt)` in
   SQLite `triage_nudges`, with automatic re-nudge once an under-`staleDays` issue ages
   past `staleDays`). The coordinator handles it with its normal tools (`set_plan`,
   `set_issue_state`, `send_email`, and Linear MCP):
