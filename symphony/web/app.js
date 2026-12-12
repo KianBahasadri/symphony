@@ -856,7 +856,10 @@ function renderGardenerConfig(gardener) {
   configGardenerStaleDays.value = String(gardener.staleDays ?? 3);
   configGardenerEmailLimit.value = String(gardener.dailyEmailLimit ?? 3);
   const parts = [
-    gardener.active ? `Checking ${gardener.activeIssue || "Backlog"}…` : (gardener.enabled ? "Enabled." : "Disabled."),
+    gardener.active ? `Checking ${gardener.activeIssue || "Backlog"}…`
+      : (gardener.holdingForUpdate && (gardener.enabled || gardener.awaitingReplyCount)
+        ? "Holding for pending update."
+        : (gardener.enabled ? "Enabled." : "Disabled.")),
     gardener.awaitingReplyCount ? `${gardener.awaitingReplyCount} email thread(s) awaiting reply.` : "",
     gardener.lastError ? `Last error: ${gardener.lastError}` : "",
   ].filter(Boolean);

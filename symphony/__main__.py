@@ -1310,7 +1310,7 @@ class Symphony:
         elif action == "gardener_run_now":
             self.runner.job(self.gardener.run_triage_once(manual=True))
         elif action == "gardener_poll_replies":
-            self.runner.job(self.gardener.poll_replies_once())
+            self.runner.job(self.gardener.poll_replies_once(manual=True))
         elif action == "antigravity_login":
             async with asyncio.timeout(50), self.auth_config_lock:
                 await self.start_antigravity_login()

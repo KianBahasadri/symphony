@@ -69,9 +69,12 @@ class FakeLinear:
     def add_issue(
         self, identifier, *, title="Fixture issue", description="Details",
         state_name="Backlog", state_type="backlog", labels=(), estimate=1,
-        priority=2, age_days=0.5, blockers=(), updated_at=None,
+        priority=2, age_days=0.5, blockers=(), updated_at=None, project_status=None,
     ):
         created = _iso_days_ago(age_days)
+        project = {"id": "project", "name": "Fixture"}
+        if project_status is not None:
+            project["status"] = project_status
         issue = {
             "id": f"lin-{identifier}",
             "identifier": identifier,
@@ -84,7 +87,7 @@ class FakeLinear:
             "createdAt": created,
             "updatedAt": updated_at or created,
             "state": {"name": state_name, "type": state_type},
-            "project": {"id": "project", "name": "Fixture"},
+            "project": project,
             "labels": {"nodes": [{"name": name} for name in labels]},
             "inverseRelations": {
                 "nodes": [
@@ -332,12 +335,12 @@ class IdleNudgeAndEmailTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(*list(self.runner.jobs), return_exceptions=True)
         self.runner.db.close()
 
-    def _set_snapshot(self, issues, *, paused=False):
+    def _set_snapshot(self, issues, *, status=None):
         self.app.issue_snapshot = [{
             "id": "project",
             "name": "Fixture",
             "repo": REPO,
-            "paused": paused,
+            "status": status if status is not None else {"name": "In Progress", "type": "started", "color": "#F2C94C"},
             "issues": issues,
         }]
 
@@ -456,11 +459,62 @@ class IdleNudgeAndEmailTests(unittest.IsolatedAsyncioTestCase):
         self._set_snapshot([unsure, blocked])
         self.assertEqual((await self.app.gardener.run_triage_once(manual=False))["status"], "idle")
 
+        # Real Linear paused projects use status.name == "Paused" (often with type == "backlog") or type == "paused".
         ready = self.linear.add_issue("KIAN-232", labels=("Bug",))
-        self._set_snapshot([ready], paused=True)
-        self.assertEqual((await self.app.gardener.run_triage_once(manual=False))["status"], "idle")
+        for paused_status in (
+            {"name": "Paused", "type": "backlog", "color": "#eb5757"},
+            {"name": "On Hold", "type": "paused", "color": "#777"},
+        ):
+            self._set_snapshot([ready], status=paused_status)
+            self.assertEqual((await self.app.gardener.run_triage_once(manual=False))["status"], "idle")
+            self.assertEqual((await self.app.gardener.run_triage_once(manual=True))["status"], "idle")
 
-        self._set_snapshot([ready], paused=False)
+        # If a project was paused in Linear after the snapshot refreshed, live check skips it without nudging.
+        stale_paused = self.linear.add_issue(
+            "KIAN-233", labels=("Bug",), project_status={"name": "Paused", "type": "backlog"},
+        )
+        self._set_snapshot([stale_paused])
+        with patch.object(self.app, "respond", AsyncMock()) as respond:
+            res = await self.app.gardener.run_triage_once(manual=False)
+        self.assertEqual(res["status"], "skipped")
+        self.assertEqual(res["detail"], "Project is paused.")
+        respond.assert_not_called()
+
+        # Email reply polling also skips paused projects without touching Gmail or waking the coordinator.
+        await self.app.tool("send_email", {
+            "repo": REPO, "issue_id": "KIAN-232", "subject": "Paused thread", "body": "Question", "expect_reply": True,
+        })
+        tid = self.app.gardener.gmail.sent[0]["threadId"]
+        self.app.gardener.gmail.replies[tid] = {
+            "messageId": "msg-paused-reply", "rfcMessageId": "<paused@mail.test>",
+            "subject": "Re: Paused thread", "from": "kian@example.test", "body": "Go ahead",
+        }
+        self._set_snapshot([ready], status={"name": "Paused", "type": "backlog", "color": "#eb5757"})
+        with patch.object(self.app, "respond", AsyncMock()) as respond:
+            self.assertEqual(await self.app.gardener.poll_replies_once(manual=False), {"status": "ok", "processed": 0})
+        respond.assert_not_called()
+        with self.runner.db:
+            self.runner.db.execute("DELETE FROM email_threads")
+
+        # A paused project sharing a repo must not hide an active sibling project on the same repo.
+        paused_issue = self.linear.add_issue("KIAN-234", labels=("Bug",), priority=1)
+        active_issue = self.linear.add_issue("KIAN-235", labels=("Bug",), priority=2)
+        self.app.issue_snapshot = [
+            {
+                "id": "p-paused", "name": "Paused Sibling", "repo": REPO,
+                "status": {"name": "Paused", "type": "backlog"}, "issues": [paused_issue],
+            },
+            {
+                "id": "p-active", "name": "Active Sibling", "repo": REPO,
+                "status": {"name": "In Progress", "type": "started"}, "issues": [active_issue],
+            },
+        ]
+        with patch.object(self.app, "respond", AsyncMock()) as respond:
+            sibling_res = await self.app.gardener.run_triage_once(manual=False)
+        self.assertEqual(sibling_res, {"status": "nudged", "issue": "KIAN-235", "repo": REPO})
+        respond.assert_called_once()
+
+        self._set_snapshot([ready])
         self.runner.record_coordinator_turn(
             REPO, DEFAULT_CHAT_MODEL, started=time.time() - 60, ended=time.time() - 50, status="completed",
         )
@@ -471,14 +525,25 @@ class IdleNudgeAndEmailTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.app.idle())
         self.app.gardener.active = False
 
+        # Pending Symphony update automatically holds background triage and reply polling
+        # without requiring manual draining (unless the user chose Don't update).
+        self.app.updates.building = True
+        self.assertTrue(self.app.gardener.state()["holdingForUpdate"])
+        self.assertEqual((await self.app.gardener.run_triage_once(manual=False))["status"], "update_pending")
+        self.assertEqual((await self.app.gardener.poll_replies_once(manual=False))["status"], "update_pending")
+        self.app.update_override = False
+        self.assertFalse(self.app.gardener.state()["holdingForUpdate"])
+        self.app.updates.building = False
+        self.app.update_override = None
+
     async def test_max_parallel_and_max_open_threads_settings(self):
         repo2 = "owner/second"
         (self.runner.repo_dir(repo2)).mkdir(parents=True, exist_ok=True)
         issue1 = self.linear.add_issue("KIAN-240", title="First repo issue", labels=("Bug",), estimate=1)
         issue2 = self.linear.add_issue("KIAN-241", title="Second repo issue", labels=("Bug",), estimate=1)
         self.app.issue_snapshot = [
-            {"id": "p1", "name": "P1", "repo": REPO, "paused": False, "issues": [issue1]},
-            {"id": "p2", "name": "P2", "repo": repo2, "paused": False, "issues": [issue2]},
+            {"id": "p1", "name": "P1", "repo": REPO, "status": {"name": "In Progress", "type": "started"}, "issues": [issue1]},
+            {"id": "p2", "name": "P2", "repo": repo2, "status": {"name": "In Progress", "type": "started"}, "issues": [issue2]},
         ]
         self.app.gardener.save_settings({"maxParallel": 2, "maxOpenThreadsPerRepo": 2, "pollMinutes": 5})
 

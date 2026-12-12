@@ -345,9 +345,11 @@ coordinator turn:
   repo) for the configured idle window (default 20 minutes) and coordinator quota is above
   30%, Symphony nudges up to `maxParallel` (default 1) idle repositories every
   `pollMinutes` (default 2 minutes) visibly inside each repository's existing chat pane
-  with its highest-priority unblocked `Backlog` issue (skipping `Unsure`, deduplicated per `(issue, updatedAt)` in
-  SQLite `triage_nudges`, with automatic re-nudge once an under-`staleDays` issue ages
-  past `staleDays`). The coordinator handles it with its normal tools (`set_plan`,
+  with its highest-priority unblocked `Backlog` issue (skipping `Unsure`, skipping Linear
+  projects whose status is `Paused`, automatically holding background nudges and Gmail reply
+  polling while a permitted Symphony update is building or ready, and deduplicating per
+  `(issue, updatedAt)` in SQLite `triage_nudges` with automatic re-nudge once an
+  under-`staleDays` issue ages past `staleDays`). The coordinator handles it with its normal tools (`set_plan`,
   `set_issue_state`, `send_email`, and Linear MCP):
   - Clear, small `Bug`-labeled issues (estimate `<= 2`, non-sensitive) can be planned and
     moved directly to `Todo` for Tier 1. When a worker finishes an autonomously triaged

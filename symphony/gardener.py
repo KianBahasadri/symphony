@@ -101,6 +101,17 @@ def _is_sensitive_issue(issue):
     return bool(SENSITIVE_RE.search(blob))
 
 
+def _is_paused_project(project):
+    if not isinstance(project, dict):
+        return False
+    status = project.get("status")
+    if not isinstance(status, dict):
+        return False
+    name = str(status.get("name") or "").strip().lower()
+    kind = str(status.get("type") or "").strip().lower()
+    return name == "paused" or kind == "paused"
+
+
 def strip_quoted_reply(body):
     lines = []
     for raw_line in str(body or "").replace("\r\n", "\n").splitlines():
@@ -463,6 +474,9 @@ class BacklogGardener:
         self._wake.set()
         return self.state()
 
+    def _holding_for_update(self):
+        return bool(self.app.updates.pending and self.app.update_allowed())
+
     def state(self):
         cfg = self.settings()
         threads = self.runner.rows(
@@ -476,6 +490,7 @@ class BacklogGardener:
             **cfg,
             "active": self.active,
             "activeIssue": self.active_issue,
+            "holdingForUpdate": self._holding_for_update(),
             "lastRun": int(self.last_run) if self.last_run else None,
             "lastError": self.last_error,
             "awaitingReplyCount": awaiting,
@@ -528,6 +543,13 @@ class BacklogGardener:
                 (issue_id, repo, str(issue_updated or ""), float(eligible_after), now),
             )
 
+    def _repo_is_paused(self, repo):
+        projects = [
+            project for project in (self.app.issue_snapshot or [])
+            if isinstance(project, dict) and str(project.get("repo") or "").strip() == repo
+        ]
+        return bool(projects) and all(_is_paused_project(project) for project in projects)
+
     def _find_candidates(self, *, limit=1, ignore_idle_window=False):
         cfg = self.settings()
         snapshot = self.app.issue_snapshot or []
@@ -537,16 +559,16 @@ class BacklogGardener:
         seen_repos = set()
         picked = []
         for project in snapshot:
-            if not isinstance(project, dict) or project.get("paused"):
+            if not isinstance(project, dict) or _is_paused_project(project):
                 continue
             repo = str(project.get("repo") or "").strip()
             if not repo or repo in seen_repos:
                 continue
-            seen_repos.add(repo)
             if not self._repo_is_idle(
                 repo, idle_seconds=idle_seconds, max_open_threads=max_open_threads,
                 ignore_idle_window=ignore_idle_window,
             ):
+                seen_repos.add(repo)
                 continue
             backlog = []
             for issue in project.get("issues") or []:
@@ -567,6 +589,7 @@ class BacklogGardener:
                 priority = issue.get("priority") or 0
                 backlog.append((priority if priority > 0 else 99, identifier, issue))
             if backlog:
+                seen_repos.add(repo)
                 backlog.sort(key=lambda item: (item[0], item[1]))
                 picked.append((repo, backlog[0][2]))
                 if len(picked) >= limit:
@@ -633,6 +656,8 @@ class BacklogGardener:
         marked_busy = False
         try:
             live = await self.linear.issue(identifier)
+            if _is_paused_project(live.get("project")):
+                return {"status": "skipped", "issue": identifier, "detail": "Project is paused."}
             live_state = live.get("state") or {}
             if live_state.get("name") != "Backlog" or live_state.get("type") != "backlog":
                 return {"status": "skipped", "issue": identifier, "detail": "Issue left Backlog."}
@@ -678,6 +703,8 @@ class BacklogGardener:
             return {"status": "disabled"}
         if self.runner.is_holding_dispatch() or self.app._manual_pause():
             return {"status": "paused"}
+        if not manual and self._holding_for_update():
+            return {"status": "update_pending"}
         coord_model = self.coordinator.current_model()
         allowed, quota_reason = self.coordinator.can_run_worker(coord_model, reserve=GARDENER_QUOTA_RESERVE)
         if not allowed:
@@ -706,9 +733,13 @@ class BacklogGardener:
                 }
             return results[0]
 
-    async def poll_replies_once(self):
+    async def poll_replies_once(self, *, manual=False):
         if not self.gmail.configured():
             return {"status": "unconfigured", "processed": 0}
+        if not manual and (self.runner.is_holding_dispatch() or self.app._manual_pause()):
+            return {"status": "paused", "processed": 0}
+        if not manual and self._holding_for_update():
+            return {"status": "update_pending", "processed": 0}
         pending = self.runner.rows("SELECT * FROM email_threads WHERE active=1 ORDER BY updated ASC")
         if not pending:
             return {"status": "idle", "processed": 0}
@@ -723,10 +754,14 @@ class BacklogGardener:
                 issue_id = row["issue"]
                 if repo in self.app.busy_repos or self.app.repo_queues.get(repo):
                     continue
+                if self._repo_is_paused(repo):
+                    continue
                 marked_busy = False
                 try:
                     if issue_id:
                         live = await self.linear.issue(issue_id)
+                        if _is_paused_project(live.get("project")):
+                            continue
                         live_state = live.get("state") or {}
                         if live_state.get("type") in CLOSED_STATES or live_state.get("name") in {"Todo", "In Progress"}:
                             with self.runner.db:
