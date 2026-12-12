@@ -155,10 +155,14 @@ def plan_bounds(description):
     return (*plan, len(description)) if plan else None
 
 
-def has_preview_label(issue):
+def has_label(issue, name):
     labels = issue.get("labels") or []
-    return any(label.get("name") == "Preview" for label in
-               (labels.get("nodes", ()) if isinstance(labels, dict) else labels))
+    nodes = labels.get("nodes", ()) if isinstance(labels, dict) else labels
+    return any(isinstance(label, dict) and label.get("name") == name for label in nodes)
+
+
+def has_preview_label(issue):
+    return has_label(issue, "Preview")
 
 
 def proposed_plan(description):
@@ -561,6 +565,52 @@ class Linear:
             pages += 1
             if pages >= 20:
                 raise RuntimeError("Linear labels exceed 20 pages.")
+
+    async def ensure_label(self, team_id, name, *, color="#F2994A", description=""):
+        labels = await self.team_labels(team_id)
+        for label in labels:
+            if label["name"] == name:
+                return label["id"]
+        fields = {"teamId": team_id, "name": name, "color": color}
+        if description:
+            fields["description"] = description
+        data = await self.query(
+            """mutation($input: IssueLabelCreateInput!) {
+                issueLabelCreate(input: $input) {
+                    success
+                    issueLabel { id name }
+                }
+            }""",
+            input=fields,
+        )
+        result = (data or {}).get("issueLabelCreate")
+        if not isinstance(result, dict) or result.get("success") is not True:
+            raise RuntimeError(f"Linear rejected creating label {name}.")
+        label = result.get("issueLabel") or {}
+        if not isinstance(label.get("id"), str) or not label["id"]:
+            raise RuntimeError(f"Linear created label {name} without an ID.")
+        return label["id"]
+
+    async def set_label(self, identifier, name, present, *, color="#F2994A", description="", issue=None):
+        live = issue if isinstance(issue, dict) and issue.get("id") else await self.issue(identifier)
+        if present:
+            if has_label(live, name):
+                return live
+            team_id = (live.get("team") or {}).get("id")
+            if not team_id:
+                raise RuntimeError(f"Linear issue {identifier} has no team ID.")
+            label_id = await self.ensure_label(team_id, name, color=color, description=description)
+            return await self.update(live["id"], addedLabelIds=[label_id])
+        labels = live.get("labels") or []
+        nodes = labels.get("nodes", ()) if isinstance(labels, dict) else labels
+        matches = [
+            label["id"]
+            for label in nodes
+            if isinstance(label, dict) and label.get("name") == name and label.get("id")
+        ]
+        if not matches:
+            return live
+        return await self.update(live["id"], removedLabelIds=matches)
 
     async def create_issue(self, project_id, team_id, state_id, title, description, priority,
                            estimate, parent_id=None, label_ids=()):

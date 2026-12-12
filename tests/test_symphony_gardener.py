@@ -15,6 +15,7 @@ from symphony.__main__ import Symphony
 from symphony.antigravity import DEFAULT_CHAT_MODEL, TOOLS
 from symphony.execution import redact
 from symphony.gardener import (
+    AWAITING_REPLY_LABEL,
     GmailClient,
     SYMPHONY_ORIGIN_HEADER,
     SYMPHONY_ORIGIN_VALUE,
@@ -54,6 +55,7 @@ class FakeLinear:
         self.updated = []
         self.state_changes = []
         self.comments = []
+        self.label_ops = []
         self.owner_url = "https://linear.app/kian/profiles/kian"
 
     def bearer_token(self, *, force_refresh=False):
@@ -87,8 +89,9 @@ class FakeLinear:
             "createdAt": created,
             "updatedAt": updated_at or created,
             "state": {"name": state_name, "type": state_type},
+            "team": {"id": "team-1"},
             "project": project,
-            "labels": {"nodes": [{"name": name} for name in labels]},
+            "labels": {"nodes": [{"id": f"lbl-{name}", "name": name} for name in labels]},
             "inverseRelations": {
                 "nodes": [
                     {"type": "blocks", "issue": {"identifier": b, "state": {"type": "backlog"}}}
@@ -114,6 +117,22 @@ class FakeLinear:
         self.state_changes.append((identifier, name, kind, preview))
         item = self.issues[identifier]
         item["state"] = {"name": name, "type": kind}
+        return dict(item)
+
+    async def set_label(self, identifier, name, present, *, color="", description="", issue=None):
+        self.label_ops.append((identifier, name, present))
+        if identifier not in self.issues:
+            return None
+        item = self.issues[identifier]
+        nodes = list((item.get("labels") or {}).get("nodes") or [])
+        has = any(node.get("name") == name for node in nodes)
+        if present and not has:
+            nodes.append({"id": f"lbl-{name}", "name": name})
+            item["labels"] = {"nodes": nodes}
+            item["updatedAt"] = f"{item['updatedAt']}+lbl"
+        elif not present and has:
+            item["labels"] = {"nodes": [node for node in nodes if node.get("name") != name]}
+            item["updatedAt"] = f"{item['updatedAt']}-lbl"
         return dict(item)
 
 
@@ -589,9 +608,10 @@ class IdleNudgeAndEmailTests(unittest.IsolatedAsyncioTestCase):
         ]
         self.app.gardener.save_settings({"maxParallel": 2, "maxOpenThreadsPerRepo": 2, "pollMinutes": 5})
 
-        # One open email thread in REPO still allows nudging REPO when maxOpenThreadsPerRepo == 2.
+        # One open email thread on another issue in REPO still allows nudging REPO when maxOpenThreadsPerRepo == 2.
+        self.linear.add_issue("KIAN-239", title="Earlier emailed issue", labels=("Feature",), estimate=2)
         await self.app.tool("send_email", {
-            "repo": REPO, "issue_id": "KIAN-240", "subject": "Thread 1", "body": "Question 1", "expect_reply": True,
+            "repo": REPO, "issue_id": "KIAN-239", "subject": "Thread 1", "body": "Question 1", "expect_reply": True,
         })
         nudged = []
 
@@ -762,6 +782,108 @@ class IdleNudgeAndEmailTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(asyncio.CancelledError):
                     await task
         self.assertIn("KeyError", self.app.gardener.last_error)
+
+    async def test_awaiting_reply_label_lifecycle_and_linear_auto_create(self):
+        # 1) Linear.ensure_label + set_label auto-creates the label if missing and reuses it afterward.
+        gql_calls = []
+        created_labels = []
+
+        def fake_request_json(url, headers, payload=None):
+            query = (payload or {}).get("query") or ""
+            variables = (payload or {}).get("variables") or {}
+            gql_calls.append((query, variables))
+            if "issueLabels(" in query:
+                return {"data": {"issueLabels": {
+                    "nodes": list(created_labels),
+                    "pageInfo": {"endCursor": None, "hasNextPage": False},
+                }}}
+            if "issueLabelCreate" in query:
+                inp = variables["input"]
+                lbl = {"id": "lbl-awaiting-1", "name": inp["name"], "archivedAt": None}
+                created_labels.append(lbl)
+                return {"data": {"issueLabelCreate": {"success": True, "issueLabel": lbl}}}
+            if "issueUpdate" in query:
+                inp = variables["input"]
+                nodes = [{"id": "lbl-awaiting-1", "name": AWAITING_REPLY_LABEL}] if inp.get("addedLabelIds") else []
+                return {"data": {"issueUpdate": {"success": True, "issue": {
+                    "id": variables["id"], "identifier": "KIAN-500", "updatedAt": "2026-12-12T05:00:00Z",
+                    "team": {"id": "team-1"}, "labels": {"nodes": nodes},
+                }}}}
+            raise AssertionError(f"Unexpected query: {query}")
+
+        with patch("symphony.services.request_json", side_effect=fake_request_json):
+            client = Linear("lin_api_test")
+            issue_doc = {
+                "id": "uuid-500", "identifier": "KIAN-500", "team": {"id": "team-1"},
+                "labels": {"nodes": []},
+            }
+            updated = await client.set_label(
+                "KIAN-500", AWAITING_REPLY_LABEL, True, color="#F2994A", description="Waiting", issue=issue_doc,
+            )
+            self.assertEqual([n["name"] for n in updated["labels"]["nodes"]], [AWAITING_REPLY_LABEL])
+            # Re-adding when already present is a no-op (no extra query).
+            before = len(gql_calls)
+            await client.set_label("KIAN-500", AWAITING_REPLY_LABEL, True, issue=updated)
+            self.assertEqual(len(gql_calls), before)
+            # Removing strips the label by ID.
+            removed = await client.set_label("KIAN-500", AWAITING_REPLY_LABEL, False, issue=updated)
+            self.assertEqual(removed["labels"]["nodes"], [])
+
+        # 2) send_email_tool tags the issue with Awaiting Reply and keeps triage_nudges synced.
+        issue_a = self.linear.add_issue("KIAN-501", title="Need answer", estimate=2, priority=2)
+        issue_b = self.linear.add_issue("KIAN-502", title="Other ticket", estimate=3, priority=3)
+        self.app.gardener.save_settings({"enabled": True, "maxOpenThreadsPerRepo": 2})
+        self.app.gardener._record_nudge("KIAN-501", REPO, issue_a["updatedAt"])
+        await self.app.tool("send_email", {
+            "repo": REPO, "issue_id": "KIAN-501", "subject": "Quick Q", "body": "Option 1 or 2?",
+        })
+        self.assertIn(AWAITING_REPLY_LABEL, [n["name"] for n in self.linear.issues["KIAN-501"]["labels"]["nodes"]])
+        nudge_row = self.runner.rows("SELECT issue_updated FROM triage_nudges WHERE issue='KIAN-501'")[0]
+        self.assertEqual(nudge_row["issue_updated"], self.linear.issues["KIAN-501"]["updatedAt"])
+
+        # Even with maxOpenThreadsPerRepo=2, KIAN-501 is skipped as a candidate while awaiting reply.
+        self._set_snapshot([self.linear.issues["KIAN-501"], issue_b])
+        candidates = self.app.gardener._find_candidates(limit=2, ignore_idle_window=True)
+        self.assertEqual([iss["identifier"] for _, iss in candidates], ["KIAN-502"])
+
+        # 3) Backfill: an existing active thread without the label gets tagged on poll_replies_once.
+        self.linear.issues["KIAN-501"]["labels"] = {"nodes": []}
+        await self.app.gardener.poll_replies_once(manual=True)
+        self.assertIn(AWAITING_REPLY_LABEL, [n["name"] for n in self.linear.issues["KIAN-501"]["labels"]["nodes"]])
+
+        # 4) When Kian replies, Awaiting Reply is removed before coordinator runs.
+        tid = self.app.gardener.gmail.sent[-1]["threadId"]
+        self.app.gardener.gmail.replies[tid] = {
+            "messageId": "msg-kian-501", "rfcMessageId": "<kian-501@mail.test>",
+            "subject": "Re: Quick Q", "from": "kian@example.test", "body": "Option 1!",
+        }
+        self.app.respond = AsyncMock()
+        res = await self.app.gardener.poll_replies_once(manual=True)
+        self.assertEqual(res["processed"], 1)
+        self.assertNotIn(AWAITING_REPLY_LABEL, [n["name"] for n in self.linear.issues["KIAN-501"]["labels"]["nodes"]])
+
+        # 5) Moving an awaited issue to Todo clears the active thread AND removes Awaiting Reply.
+        self.linear.add_issue("KIAN-503", title="Moved manually", estimate=2, priority=2)
+        await self.app.tool("send_email", {
+            "repo": REPO, "issue_id": "KIAN-503", "subject": "Plan", "body": "Go ahead?",
+        })
+        self.assertIn(AWAITING_REPLY_LABEL, [n["name"] for n in self.linear.issues["KIAN-503"]["labels"]["nodes"]])
+        self.linear.issues["KIAN-503"]["state"] = {"name": "Todo", "type": "unstarted"}
+        await self.app.gardener.poll_replies_once(manual=True)
+        self.assertNotIn(AWAITING_REPLY_LABEL, [n["name"] for n in self.linear.issues["KIAN-503"]["labels"]["nodes"]])
+
+        # 6) Sending a closing email (expect_reply=False) on a thread also removes Awaiting Reply.
+        self.linear.add_issue("KIAN-504", title="Declined", estimate=2, priority=2)
+        await self.app.tool("send_email", {
+            "repo": REPO, "issue_id": "KIAN-504", "subject": "Plan", "body": "Go ahead?",
+        })
+        tid4 = self.app.gardener.gmail.sent[-1]["threadId"]
+        self.assertIn(AWAITING_REPLY_LABEL, [n["name"] for n in self.linear.issues["KIAN-504"]["labels"]["nodes"]])
+        await self.app.tool("send_email", {
+            "repo": REPO, "issue_id": "KIAN-504", "thread_id": tid4,
+            "subject": "Plan", "body": "Got it, leaving in Backlog.", "expect_reply": False,
+        })
+        self.assertNotIn(AWAITING_REPLY_LABEL, [n["name"] for n in self.linear.issues["KIAN-504"]["labels"]["nodes"]])
 
 
 if __name__ == "__main__":

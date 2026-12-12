@@ -20,7 +20,7 @@ from uuid import uuid4
 
 from .execution import redact, register_secrets, write_private_text
 from .runner import open_blockers
-from .services import CLOSED_STATES, ISSUE_ID
+from .services import CLOSED_STATES, ISSUE_ID, has_label
 
 
 GMAIL_SMTP_HOST = "smtp.gmail.com"
@@ -34,6 +34,9 @@ SYMPHONY_ORIGIN_VALUE = "outbound"
 
 GARDENER_QUOTA_RESERVE = 30
 GARDENER_MAX_AUTOFIX_ESTIMATE = 2
+AWAITING_REPLY_LABEL = "Awaiting Reply"
+AWAITING_REPLY_COLOR = "#F2994A"
+AWAITING_REPLY_DESCRIPTION = "Symphony emailed a question or plan and is waiting for your reply."
 
 GARDENER_ENABLED_KEY = "gardener_enabled"
 GARDENER_AUTOFIX_KEY = "gardener_auto_fix_bugs"
@@ -583,6 +586,10 @@ class BacklogGardener:
         allow_autofix = cfg["autoFixBugs"]
         idle_by_repo = {}
         best_by_repo = {}
+        active_thread_issues = {
+            row["issue"]
+            for row in self.runner.rows("SELECT DISTINCT issue FROM email_threads WHERE active=1 AND issue != ''")
+        }
         for project in snapshot:
             if not isinstance(project, dict) or _is_paused_project(project):
                 continue
@@ -605,7 +612,7 @@ class BacklogGardener:
                 if issue.get("blockedBy") or open_blockers(issue):
                     continue
                 identifier = str(issue.get("identifier") or "").strip()
-                if not identifier:
+                if not identifier or identifier in active_thread_issues or has_label(issue, AWAITING_REPLY_LABEL):
                     continue
                 prior_rows = self.runner.rows("SELECT * FROM triage_nudges WHERE issue=?", (identifier,))
                 if prior_rows:
@@ -619,6 +626,33 @@ class BacklogGardener:
                     best_by_repo[repo] = (rank, repo, issue)
         ranked = sorted(best_by_repo.values(), key=lambda item: item[0])
         return [(repo, issue) for _rank, repo, issue in ranked[:limit]]
+
+    async def _sync_awaiting_label(self, issue_id, present, *, live=None):
+        if not issue_id:
+            return False
+        if not present and self.runner.rows(
+            "SELECT 1 FROM email_threads WHERE issue=? AND active=1 LIMIT 1", (issue_id,),
+        ):
+            return False
+        try:
+            updated = await self.linear.set_label(
+                issue_id,
+                AWAITING_REPLY_LABEL,
+                present,
+                color=AWAITING_REPLY_COLOR,
+                description=AWAITING_REPLY_DESCRIPTION,
+                issue=live,
+            )
+            if isinstance(updated, dict) and updated.get("updatedAt"):
+                with self.runner.db:
+                    self.runner.db.execute(
+                        "UPDATE triage_nudges SET issue_updated=? WHERE issue=?",
+                        (str(updated["updatedAt"]), issue_id),
+                    )
+            return True
+        except (OSError, RuntimeError, TimeoutError, ValueError) as error:
+            self.last_error = redact(str(error))[:400]
+            return False
 
     async def send_email_tool(self, args):
         """Generic coordinator MCP tool: send or reply to a Gmail thread and track replies for this repo."""
@@ -671,6 +705,8 @@ class BacklogGardener:
                     sent["id"], sent["rfcMessageId"], int(expect_reply), now, now,
                 ),
             )
+        if issue_id:
+            await self._sync_awaiting_label(issue_id, expect_reply)
         suffix = " (watching for reply)" if expect_reply else ""
         return f"Sent email '{subject}' to {sent['to']} (thread {sent['threadId']}){suffix}."
 
@@ -687,6 +723,8 @@ class BacklogGardener:
                 return {"status": "skipped", "issue": identifier, "detail": "Issue left Backlog."}
             if open_blockers(live):
                 return {"status": "skipped", "issue": identifier, "detail": "Issue has open blockers."}
+            if has_label(live, AWAITING_REPLY_LABEL):
+                return {"status": "skipped", "issue": identifier, "detail": "Issue is already awaiting reply."}
             created_ts = _parse_iso_timestamp(live.get("createdAt") or cached_issue.get("createdAt"))
             updated_ts = _parse_iso_timestamp(live.get("updatedAt") or cached_issue.get("updatedAt"))
             ref_ts = created_ts or updated_ts or time.time()
@@ -781,6 +819,7 @@ class BacklogGardener:
                 if self._repo_is_paused(repo):
                     continue
                 marked_busy = False
+                live = None
                 try:
                     if issue_id:
                         live = await self.linear.issue(issue_id)
@@ -793,9 +832,12 @@ class BacklogGardener:
                                     "UPDATE email_threads SET active=0, updated=? WHERE thread_id=?",
                                     (time.time(), thread_id),
                                 )
+                            await self._sync_awaiting_label(issue_id, False, live=live)
                             continue
                     reply = await self.gmail.find_reply(thread_id, after_message_id=row["last_message_id"])
                     if not reply:
+                        if issue_id and live and not has_label(live, AWAITING_REPLY_LABEL):
+                            await self._sync_awaiting_label(issue_id, True, live=live)
                         continue
                     coord_model = self.coordinator.current_model()
                     allowed, quota_reason = self.coordinator.can_run_worker(coord_model, reserve=0)
@@ -807,6 +849,8 @@ class BacklogGardener:
                             "UPDATE email_threads SET last_message_id=?, rfc_message_id=?, active=0, updated=? WHERE thread_id=?",
                             (reply["messageId"], reply.get("rfcMessageId") or row["rfc_message_id"], time.time(), thread_id),
                         )
+                    if issue_id:
+                        await self._sync_awaiting_label(issue_id, False, live=live)
                     self._set_active_issue(issue_id or thread_id, True)
                     self.app.busy_repos.add(repo)
                     marked_busy = True

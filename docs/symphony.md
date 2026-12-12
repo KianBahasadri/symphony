@@ -369,7 +369,11 @@ coordinator turn:
     days) can be emailed via `symphony.send_email` (Gmail `SMTP_SSL` `465` + `IMAP4_SSL`
     `993` using a Google App Password from `myaccount.google.com/apppasswords`, verified
     on save and stored privately at `home/.gemini/antigravity-cli/symphony-gmail.json`
-    mode `0600`, daily cap enforced in Python).
+    mode `0600`, daily cap enforced in Python). While an email thread is waiting for a
+    reply (`expect_reply=True`), Symphony tags the Linear issue with the `Awaiting Reply`
+    label (auto-creating the team label if missing) and skips it for further idle nudges;
+    it automatically removes `Awaiting Reply` once you reply, the thread closes with
+    `expect_reply=False`, or the issue moves out of `Backlog`.
   - Authenticated Gmail replies (read exclusively from the account's `\Sent` mailbox over
     IMAPS on tracked `email_threads`, ignoring Symphony's `X-Symphony-Gardener: outbound`
     messages) are forwarded visibly into that repository's coordinator chat so the
