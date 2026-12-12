@@ -17,7 +17,8 @@ from uuid import uuid4
 from .execution import DOTENV_SHELL_ESCAPES, ENV_NAME, redact, register_secrets, write_private_text
 from .preview import PENDING_VIDEO, TASK_ID_RE, VIDEO_NAME, open_video, prune_videos
 from .services import (
-    CLOSED_STATES, ISSUE_ID, ci_jobs, ci_runs, ci_workflows, git, has_preview_label, proposed_plan, stop_process,
+    CLOSED_STATES, ISSUE_ID, ci_jobs, ci_rerun_failed, ci_run_failure_log, ci_runs, ci_workflows,
+    git, has_preview_label, proposed_plan, stop_process,
 )
 
 
@@ -281,9 +282,27 @@ def worker_timeout_seconds(estimate):
     return FLASH_TIMEOUT_SECONDS
 
 
-def escalation_prompt(row, artifacts, receipt):
+def escalation_prompt(row, artifacts, receipt, *, trigger=""):
     if not receipt:
         return worker_prompt(row, artifacts)
+    if trigger == "ci_failed":
+        return f"""Fix the GitHub Actions CI failure for {row['issue']} ({redact(row['title'])}) in this clean Git worktree checked out at origin/main.
+Your previous commit for {row['issue']} is ALREADY pushed to origin/main, and GitHub Actions failed on it.
+Read and follow the repository's AGENTS.md. Do not push, change Linear, or open a pull request.
+You are running inside a headless Linux container (non-root, no X11/Wayland display, no host desktop systemd): adapt desktop-only AGENTS.md steps to headless equivalents when available, skip host-only side effects (live GUI window reloads, desktop notifications, host service restarts), and record any remaining local-desktop verification in {artifacts / 'notes.md'}.
+You may use ephemeral user-space tools (`uv`/`uvx`, `pnpm`/`npx`, `pixi exec --spec <pkg> -- ...`) for temporary test/experiment dependencies.
+
+How to handle this CI failure:
+1. Inspect the CI failure receipt below (full log saved at {artifacts / 'ci-failure.log'} if present) and the relevant repository files.
+2. If this is a real bug, regression, lint/type error, or a fixable flaky test in the repository: fix it cleanly in this worktree, run narrowly targeted checks covering the failure, and save that command to {artifacts / 'checks.sh'}. Symphony will push your fix commit to main and re-verify CI.
+3. If this is purely a transient external GitHub Actions infrastructure/runner flake and NO repository change is needed: leave the worktree completely clean (no edits) and explain why in {artifacts / 'notes.md'}. Symphony will automatically rerun the failed GitHub Actions jobs and wait for CI to pass.
+4. If genuinely blocked by missing GitHub Actions secrets, external service outages, or unavailable root/system tooling, write the blocker to {artifacts / 'blocked.txt'} and stop.
+
+Original task:
+{redact(row['plan'])}
+
+GitHub Actions CI failure receipt:
+{redact(receipt)}"""
     base = "the existing preview branch" if row.get("preview_feedback") else "origin/main"
     return f"""Implement {row['issue']} ({redact(row['title'])}) in this clean Git worktree reset to {base}.
 Read and follow the repository's AGENTS.md. Do not push, change Linear, or open a pull request.
@@ -727,6 +746,8 @@ class Runner:
     def _can_auto_escalate(self, model):
         if self.escalator is None:
             return False, "Antigravity is not available."
+        if not self._can_dispatch_model(model):
+            return False, f"{model} is unavailable for dispatch."
         try:
             return self.escalator.can_auto_escalate(model)
         except TypeError:
@@ -1895,7 +1916,7 @@ class Runner:
         receipt = await self._failure_receipt(worktree, base, log_path, trigger, reason)
         await self.run_tier_two(issue, start_revision, trigger, receipt)
 
-    async def run_tier_two(self, issue, start_revision, trigger="", receipt="", *, parked_branch=""):
+    async def run_tier_two(self, issue, start_revision, trigger="", receipt="", *, parked_branch="", ci_failure=None):
         row = self.task(issue)
         tier2_model = self.tier_model("tier2")
         worktree, artifacts = self.worktree(issue), self.artifacts(issue)
@@ -1907,17 +1928,26 @@ class Runner:
             issue, "attempt", detail="Tier 2 attempt started.",
             data={"attempt": esc_attempt, "tier": "tier2", "model": tier2_model, "trigger": trigger, "notesReady": False},
         )
+        if trigger == "ci_failed":
+            esc_event = f"CI failed ({ci_failure['path'] if ci_failure else 'workflow'}). Auto-escalating to Tier 2."
+        elif trigger:
+            esc_event = f"Tier 1 failed ({trigger}). Auto-escalating to Tier 2."
+        else:
+            esc_event = None
         self.change(
             issue,
-            event=f"Tier 1 failed ({trigger}). Auto-escalating to Tier 2." if trigger else None,
+            phase="working",
+            event=esc_event,
             tier="tier2",
             escalated=bool(trigger),
             trigger=trigger,
             attempts=esc_attempt,
             check_exit=None,
         )
+        needs_preview = bool(row["preview"]) and trigger != "ci_failed"
+        base = ""
         try:
-            await self._prepare_attempt_worktree(
+            base = await self._prepare_attempt_worktree(
                 issue, row["repo"], esc_attempt_id, start_revision=start_revision, parked_branch=parked_branch,
             )
             self.open_execution(
@@ -1928,7 +1958,7 @@ class Runner:
                 log.write(b"\n--- tier 2 ---\n")
                 await self._execute_worker_model(
                     issue, row["repo"], tier2_model,
-                    escalation_prompt(self.task(issue), artifacts, receipt),
+                    escalation_prompt(self.task(issue), artifacts, receipt, trigger=trigger),
                     worktree, log, timeout=timeout, reserve=20 if trigger else 0,
                 )
                 self.close_execution_kind(issue, "worker", detail="Tier 2 worker exited.")
@@ -1939,7 +1969,7 @@ class Runner:
                 self.change(issue, check_exit=status)
                 if status != 0:
                     raise RuntimeError(f"Verification exited {status} after escalation.")
-                if row["preview"]:
+                if needs_preview:
                     self.validate_walkthrough(issue)
         except TimeoutError:
             self.close_execution_kind(issue, "worker", detail="Tier 2 worker timed out.")
@@ -1957,8 +1987,44 @@ class Runner:
             return
 
         self.finish_attempt(issue, esc_attempt_id, detail="Tier 2 passed.")
-        if row["preview"]:
+        if ci_failure is not None:
+            try:
+                tree = await _stage_tree(worktree)
+                base_tree = await git(worktree, "rev-parse", f"{base}^{{tree}}")
+            except (RuntimeError, OSError, TimeoutError) as error:
+                await self.park(issue, f"Could not inspect worktree after CI analysis: {error}", trigger=trigger)
+                return
+            if tree == base_tree:
+                run_id = ci_failure.get("run_id")
+                if not run_id:
+                    await self.park(
+                        issue,
+                        f"CI failed ({ci_failure['path']}) and Tier 2 made no repository changes.",
+                        trigger=trigger,
+                    )
+                    return
+                try:
+                    await ci_rerun_failed(row["repo"], run_id)
+                except (RuntimeError, OSError, TimeoutError) as error:
+                    await self.park(issue, f"Could not rerun failed CI job {run_id}: {error}", trigger=trigger)
+                    return
+                self.change(
+                    issue,
+                    phase="ci",
+                    revision=ci_failure["revision"],
+                    workflows=ci_failure["workflows"],
+                    event=f"Tier 2 confirmed transient CI flake. Re-running failed jobs for {ci_failure['path']}.",
+                    supersede=True,
+                )
+                self.issue_job(
+                    issue,
+                    self.watch_ci(issue, min_attempts={ci_failure["path"]: ci_failure["attempt"] + 1}),
+                )
+                return
+        if needs_preview:
             await self.publish_preview(issue)
+        elif trigger == "ci_failed":
+            await self.publish(issue, skip_preview_gate=True)
         else:
             await self.publish(issue)
 
@@ -2101,7 +2167,7 @@ class Runner:
                 self.change(issue, revision=None)
                 raise RuntimeError("Git push failed. " + (str(push_error) or "Timed out.")) from None
 
-    async def publish(self, issue, *, approved_preview=False):
+    async def publish(self, issue, *, approved_preview=False, skip_preview_gate=False):
         row = self.task(issue)
         self.change(issue, phase="publishing", pid=None, supersede=True)
         publication = self.open_execution(issue, "publication", detail="Publication started.")
@@ -2146,7 +2212,7 @@ class Runner:
                     cwd, "commit-tree", tree, "-p", base, "-m", f"{issue} {row['title']}",
                 )
                 workflows = await ci_workflows(cwd, base, revision)
-                if not approved_preview:
+                if not approved_preview and not skip_preview_gate:
                     live = await self.linear.issue(issue)
                     if self.task(issue)["preview"] or has_preview_label(live):
                         self.change(issue, preview=1, event="Preview label added. Recording the verified changes.")
@@ -2169,9 +2235,46 @@ class Runner:
             self.change(issue, phase="finishing")
             await self.finish(issue)
 
-    async def watch_ci(self, issue):
+    async def _ci_failure_receipt(self, issue, repo, current, path):
+        artifacts = self.artifacts(issue)
+        artifacts.mkdir(parents=True, exist_ok=True)
+        run_id = current.get("id")
+        attempt = int(current.get("run_attempt") or 1)
+        lines = [
+            f"Workflow: {path}",
+            f"Conclusion: {current.get('conclusion') or 'failure'}",
+            f"URL: {current.get('html_url') or ''}",
+            f"Commit: {self.task(issue).get('revision') or ''}",
+        ]
+        log_text = ""
+        if run_id:
+            try:
+                log_text = redact(await ci_run_failure_log(repo, run_id))
+            except (RuntimeError, OSError, TimeoutError, ValueError) as error:
+                lines.append(f"Failed log fetch error: {redact(str(error))[:240]}")
+        if log_text:
+            with suppress(OSError):
+                (artifacts / "ci-failure.log").write_text(log_text, encoding="utf-8")
+            lines.append("\nFailed GitHub Actions log (tail):\n" + log_text[-6000:])
+        elif run_id:
+            try:
+                jobs = await ci_jobs(repo, run_id, attempt)
+                failed_jobs = [
+                    f"- {j.get('name')}: {j.get('conclusion')}"
+                    for j in jobs
+                    if j.get("conclusion") not in (None, "success", "skipped")
+                ]
+                if failed_jobs:
+                    lines.append("\nFailed jobs:\n" + "\n".join(failed_jobs[:20]))
+            except (RuntimeError, OSError, TimeoutError, ValueError):
+                pass
+        return "\n".join(lines)
+
+    async def watch_ci(self, issue, *, min_attempts=None):
         row = self.task(issue)
         expected = set(json.loads(row["workflows"] or "[]"))
+        required_attempts = dict(min_attempts or {})
+        started_wait = time.time() if required_attempts else row["updated"]
         self.open_execution(issue, "ci_wait", detail="Waiting for GitHub Actions.")
         self.open_execution(issue, "ci_discovery", detail="Waiting for push CI to appear.")
         discovered = False
@@ -2184,20 +2287,51 @@ class Runner:
                     self.record_execution(issue, "ci_error", started=time.time(), ended=time.time(),
                                           detail=f"CI details are unavailable: {error}")
                 by_path = {run["path"].split("@", 1)[0]: run for run in reversed(runs)}
-                if not discovered and expected & by_path.keys():
+                ready_paths = {
+                    path for path in expected & by_path.keys()
+                    if int(by_path[path].get("run_attempt") or 1) >= required_attempts.get(path, 1)
+                }
+                if not discovered and ready_paths:
                     self.close_execution_kind(issue, "ci_discovery", detail="GitHub Actions appeared.")
                     discovered = True
-                for path in expected & by_path.keys():
+                failed = None
+                for path in ready_paths:
                     current = by_path[path]
                     if current["status"] == "completed" and current["conclusion"] != "success":
-                        raise ValueError(f"{path} ended with {current['conclusion']}. {current['html_url']}")
-                if all(by_path.get(path, {}).get("conclusion") == "success" for path in expected):
+                        failed = (path, current)
+                        break
+                if failed is not None:
+                    path, current = failed
+                    detail = f"{path} ended with {current['conclusion']}. {current['html_url']}"
+                    self.close_execution_kind(issue, "ci_wait", detail=detail)
+                    self.close_execution_kind(issue, "ci_discovery", detail=detail)
+                    if row.get("trigger") != "ci_failed" and not self.setting("paused"):
+                        allowed, _reason = self._can_auto_escalate(self.tier_model("tier2"))
+                        if allowed:
+                            receipt = await self._ci_failure_receipt(issue, row["repo"], current, path)
+                            ci_failure = {
+                                "run_id": current.get("id"),
+                                "attempt": int(current.get("run_attempt") or 1),
+                                "revision": row["revision"],
+                                "workflows": row["workflows"],
+                                "path": path,
+                                "url": current.get("html_url") or "",
+                            }
+                            return await self.run_tier_two(
+                                issue, "", trigger="ci_failed", receipt=receipt, ci_failure=ci_failure,
+                            )
+                    raise ValueError(detail)
+                if all(
+                    path in ready_paths and by_path[path].get("conclusion") == "success"
+                    for path in expected
+                ):
                     self.close_execution_kind(issue, "ci_wait", detail="GitHub Actions succeeded.")
                     self.close_execution_kind(issue, "ci_discovery", detail="GitHub Actions succeeded.")
                     self.change(issue, phase="finishing")
                     return await self.finish(issue)
-                if expected - by_path.keys() and time.time() - row["updated"] > CI_DISCOVERY_SECONDS:
-                    missing = ", ".join(sorted(expected - by_path.keys()))
+                pending_discovery = expected - ready_paths
+                if pending_discovery and time.time() - started_wait > CI_DISCOVERY_SECONDS:
+                    missing = ", ".join(sorted(pending_discovery))
                     raise ValueError(f"No push CI started for {row['revision']}: {missing}")
             except (RuntimeError, ValueError) as error:
                 await self.park(issue, str(error))

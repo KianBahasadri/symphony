@@ -4164,18 +4164,122 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
 
     async def test_ci_failure_after_push_parks_without_duplicate_wip_branch(self):
         issue = self.queue_task(REPO, "CI failing task")["issue"]
-        with patch("symphony.runner.ci_runs", AsyncMock(return_value=[{
-            "id": 99, "run_attempt": 1, "name": "test",
-            "path": ".github/workflows/test.yml", "status": "completed",
-            "conclusion": "failure", "html_url": "https://github.com/owner/project/actions/runs/99",
-        }])), patch("symphony.runner.ci_jobs", AsyncMock(return_value=[])):
+        attempt = {"n": 0}
+
+        async def always_fail(_repo, _commit):
+            attempt["n"] += 1
+            return [{
+                "id": 99, "run_attempt": attempt["n"], "name": "test",
+                "path": ".github/workflows/test.yml", "status": "completed",
+                "conclusion": "failure", "html_url": "https://github.com/owner/project/actions/runs/99",
+            }]
+
+        with patch("symphony.runner.ci_runs", side_effect=always_fail), \
+             patch("symphony.runner.ci_jobs", AsyncMock(return_value=[])), \
+             patch("symphony.runner.ci_run_failure_log", AsyncMock(return_value="AssertionError: broken")), \
+             patch("symphony.runner.ci_rerun_failed", AsyncMock()):
             await self.runner.dispatch_queued()
             await self.phase("parked", issue=issue)
         parked = self.runner.task(issue)
         self.assertEqual(parked["branch"], "")
+        self.assertEqual(parked["trigger"], "ci_failed")
+        self.assertEqual(parked["tier"], "tier2")
         self.assertIn("ended with failure", parked["detail"])
         branches = self.git(self.remote, "branch", "--list", "symphony/parked-*")
         self.assertEqual(branches, "")
+
+    async def test_ci_failure_auto_escalates_to_tier2_with_logs_and_ships_fix(self):
+        issue = self.queue_task(REPO, "Ship then fix CI")["issue"]
+        first_rev = []
+        prompts = []
+
+        async def fake_worker(task_issue, repo, model, prompt, cwd, log, **kwargs):
+            prompts.append((model, prompt))
+            if len(prompts) == 1:
+                (cwd / "verified.txt").write_text("first-push\n")
+            else:
+                self.assertIn("AssertionError: boom in CI", prompt)
+                (cwd / "verified.txt").write_text("ci-fixed\n")
+
+        async def fake_ci_runs(_repo, commit):
+            if not first_rev:
+                first_rev.append(commit)
+            if commit == first_rev[0]:
+                return [{
+                    "id": 501, "run_attempt": 1, "name": "test",
+                    "path": ".github/workflows/test.yml", "status": "completed",
+                    "conclusion": "failure", "html_url": "https://github.com/owner/project/actions/runs/501",
+                }]
+            return [{
+                "id": 502, "run_attempt": 1, "name": "test",
+                "path": ".github/workflows/test.yml", "status": "completed",
+                "conclusion": "success", "html_url": "https://github.com/owner/project/actions/runs/502",
+            }]
+
+        with patch.object(self.runner, "_execute_worker_model", side_effect=fake_worker), \
+             patch("symphony.runner.ci_runs", side_effect=fake_ci_runs), \
+             patch("symphony.runner.ci_jobs", AsyncMock(return_value=[])), \
+             patch("symphony.runner.ci_run_failure_log", AsyncMock(return_value="AssertionError: boom in CI")):
+            await self.runner.dispatch_queued()
+            await self.phase("done", issue=issue)
+
+        task = self.runner.task(issue)
+        self.assertEqual(task["tier"], "tier2")
+        self.assertEqual(task["trigger"], "ci_failed")
+        self.assertTrue(task["escalated"])
+        self.assertEqual(len(prompts), 2)
+        self.assertIn("AssertionError: boom in CI", (self.runner.artifacts(issue) / "ci-failure.log").read_text())
+        self.assertEqual(self.git(self.remote, "show", "main:verified.txt"), "ci-fixed")
+
+    async def test_ci_failure_tier2_flake_reruns_failed_jobs_and_waits_for_next_attempt(self):
+        issue = self.queue_task(REPO, "Flaky CI test")["issue"]
+        calls = {"worker": 0, "ci": 0}
+        reruns = []
+
+        async def fake_worker(task_issue, repo, model, prompt, cwd, log, **kwargs):
+            calls["worker"] += 1
+            if calls["worker"] == 1:
+                (cwd / "verified.txt").write_text("good-change\n")
+            else:
+                # Tier 2 confirms transient flake -> leaves worktree clean!
+                self.assertIn("TimeoutError: transient flake", prompt)
+
+        async def fake_ci_runs(_repo, _commit):
+            calls["ci"] += 1
+            if calls["ci"] <= 2:
+                # Poll 1 triggers escalation; Poll 2 (immediately after rerun) still sees stale attempt 1.
+                return [{
+                    "id": 601, "run_attempt": 1, "name": "test",
+                    "path": ".github/workflows/test.yml", "status": "completed",
+                    "conclusion": "failure", "html_url": "https://github.com/owner/project/actions/runs/601",
+                }]
+            return [{
+                "id": 601, "run_attempt": 2, "name": "test",
+                "path": ".github/workflows/test.yml", "status": "completed",
+                "conclusion": "success", "html_url": "https://github.com/owner/project/actions/runs/601",
+            }]
+
+        async def fake_rerun(repo, run_id):
+            reruns.append((repo, run_id))
+
+        real_sleep = asyncio.sleep
+
+        async def fast_sleep(delay):
+            await real_sleep(0.01 if delay >= 1 else delay)
+
+        with patch.object(self.runner, "_execute_worker_model", side_effect=fake_worker), \
+             patch("symphony.runner.ci_runs", side_effect=fake_ci_runs), \
+             patch("symphony.runner.ci_jobs", AsyncMock(return_value=[])), \
+             patch("symphony.runner.ci_run_failure_log", AsyncMock(return_value="TimeoutError: transient flake")), \
+             patch("symphony.runner.ci_rerun_failed", side_effect=fake_rerun), \
+             patch("symphony.runner.asyncio.sleep", side_effect=fast_sleep):
+            await self.runner.dispatch_queued()
+            await self.phase("done", issue=issue)
+
+        self.assertEqual(reruns, [(REPO, 601)])
+        self.assertEqual(calls["worker"], 2)
+        self.assertGreaterEqual(calls["ci"], 3)
+        self.assertEqual(self.git(self.remote, "show", "main:verified.txt"), "good-change")
 
     async def test_quota_guard_prevents_unwanted_escalation(self):
         self.seed_agy_token()

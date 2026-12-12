@@ -869,3 +869,20 @@ async def ci_jobs(repo, run_id, attempt):
         elif len(batch) < 100:
             return jobs
     raise RuntimeError("GitHub job list exceeds the 500-job recording limit.")
+
+
+async def ci_run_failure_log(repo, run_id, *, max_bytes=48_000):
+    output = await command(
+        "gh", "run", "view", str(run_id), "--repo", repo, "--log-failed",
+        env=github_env(), timeout=30,
+    )
+    if len(output) > max_bytes:
+        return output[-max_bytes:]
+    return output
+
+
+async def ci_rerun_failed(repo, run_id):
+    await command(
+        "gh", "run", "rerun", str(run_id), "--repo", repo, "--failed",
+        env=github_env(), timeout=30,
+    )

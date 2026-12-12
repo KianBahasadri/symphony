@@ -462,10 +462,17 @@ shorter than four characters are excluded from masking.
    auto-rebases onto `origin/main` and re-runs optional `checks.sh` before
    pushing directly to `main`. It then waits for the exact revision's matching
    push-triggered GitHub Actions workflows (or finishes immediately if none
-   match), marks Linear `Done`, and cleans up the
-   worktree.
+   match), marks Linear `Done`, and cleans up the worktree. If a watched
+   workflow fails and quota allows, Symphony fetches the failed step logs
+   (`gh run view --log-failed`, saved to `ci-failure.log`) and auto-escalates
+   once to Tier 2 (`trigger='ci_failed'`): if Tier 2 commits a fix, Symphony
+   pushes it to `main` and watches the new CI run; if Tier 2 confirms a
+   transient external flake with no repo changes, Symphony reruns the failed
+   GitHub Actions jobs (`gh run rerun --failed`) and waits for the next run
+   attempt to pass.
 4. **Non-blocking `parked` branches:** If both tiers fail, auto-rebase hits a
-   merge conflict, git push fails, or CI fails, Symphony pushes any unpushed WIP
+   merge conflict, git push fails, or CI still fails after Tier 2 repair,
+   Symphony pushes any unpushed WIP
    diff to `symphony/parked-<id>`, removes the pushed worktree, marks the task
    `phase='parked'`, posts the concrete error and branch in chat, and
    immediately releases the repository lock so the next queued task starts.
