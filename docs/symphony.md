@@ -376,7 +376,9 @@ coordinator turn:
     `expect_reply=False`, or the issue moves out of `Backlog`.
   - Authenticated Gmail replies (read exclusively from the account's `\Sent` mailbox over
     IMAPS on tracked `email_threads`, ignoring Symphony's `X-Symphony-Gardener: outbound`
-    messages) are forwarded visibly into that repository's coordinator chat so the
+    messages) are forwarded visibly into that repository's coordinator chat—including up to
+    4 PNG/JPEG/WebP image attachments or inline screenshots (5 MiB each, 10 MiB total),
+    rendered in the chat pane and passed to the coordinator via `attachments`—so the
     coordinator acts on them directly. Active nudges/reply turns pause `GET /idle` so
     `symphony-updater` waits cleanly.
 - **Appearance:** Persists **Chat timestamps** (showing message timestamps in

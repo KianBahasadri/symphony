@@ -31,6 +31,9 @@ GMAIL_NET_TIMEOUT = 15
 GMAIL_CONFIG_NAME = "symphony-gmail.json"
 SYMPHONY_ORIGIN_HEADER = "X-Symphony-Gardener"
 SYMPHONY_ORIGIN_VALUE = "outbound"
+REPLY_IMAGE_COUNT = 4
+REPLY_IMAGE_BYTES = 5 * 1024 * 1024
+REPLY_IMAGES_BYTES = 10 * 1024 * 1024
 
 GARDENER_QUOTA_RESERVE = 30
 GARDENER_MAX_AUTOFIX_ESTIMATE = 2
@@ -167,6 +170,44 @@ def _extract_email_body(msg):
         if ctype == "text/html" and not html_fallback:
             html_fallback = html.unescape(TAG_RE.sub(" ", content)).strip()
     return html_fallback
+
+
+def _sniff_image_type(raw):
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png", "png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg", "jpg"
+    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "image/webp", "webp"
+    return None
+
+
+def _extract_email_images(msg):
+    images = []
+    total = 0
+    parts = msg.walk() if msg.is_multipart() else [msg]
+    for part in parts:
+        if len(images) >= REPLY_IMAGE_COUNT:
+            break
+        if part.is_multipart():
+            continue
+        ctype = (part.get_content_type() or "").lower()
+        disposition = (part.get_content_disposition() or "").lower()
+        if not (ctype.startswith("image/") or disposition in {"attachment", "inline"}):
+            continue
+        raw = part.get_payload(decode=True)
+        if not isinstance(raw, (bytes, bytearray)) or not raw:
+            continue
+        raw = bytes(raw)
+        detected = _sniff_image_type(raw)
+        if not detected:
+            continue
+        if len(raw) > REPLY_IMAGE_BYTES or total + len(raw) > REPLY_IMAGES_BYTES:
+            continue
+        mime, ext = detected
+        images.append((mime, ext, raw))
+        total += len(raw)
+    return images
 
 
 def _sent_mailbox(imap):
@@ -376,7 +417,8 @@ class GmailClient:
                 if anchor_token not in refs_blob:
                     continue
             body = strip_quoted_reply(_extract_email_body(msg))
-            if not body:
+            images = _extract_email_images(msg)
+            if not body and not images:
                 continue
             return {
                 "messageId": msg_id,
@@ -384,6 +426,7 @@ class GmailClient:
                 "subject": str(msg.get("Subject") or ""),
                 "from": parseaddr(str(msg.get("From") or ""))[1].strip().lower(),
                 "body": body[:8000],
+                "images": images,
             }
         return None
 
@@ -855,11 +898,15 @@ class BacklogGardener:
                     self.app.busy_repos.add(repo)
                     marked_busy = True
                     label = f"{issue_id} ({row['subject']})" if issue_id else row["subject"]
-                    self.runner.chat("system", f"Email reply from Kian on {label}:\n> {reply['body'][:500]}", repo=repo)
+                    attachments = self.app.save_chat_images(reply.get("images") or [])
+                    reply_body = str(reply.get("body") or "").strip()
+                    chat_preview = reply_body[:500] if reply_body else f"(attached {len(attachments)} image{'s' if len(attachments) != 1 else ''})"
+                    self.runner.chat("system", f"Email reply from Kian on {label}:\n> {chat_preview}", attachments, repo=repo)
+                    prompt_body = redact(reply_body) if reply_body else "(no text — see attached image(s))"
                     prompt = (
                         f"[Gmail Reply Received] Kian replied to your email thread `{thread_id}`"
                         + (f" regarding Linear issue `{issue_id}`" if issue_id else "")
-                        + f" (Subject: {row['subject']}):\n\n{redact(reply['body'])}\n\n"
+                        + f" (Subject: {row['subject']}):\n\n{prompt_body}\n\n"
                         "Handle Kian's reply using your normal Symphony tools: "
                         "if he approved or answered your question, save the finalized technical plan with `symphony.set_plan`, "
                         "move the issue to `Todo` with `symphony.set_issue_state`, and send a 1-2 sentence plain-English confirmation "
@@ -867,7 +914,7 @@ class BacklogGardener:
                         "If he asked for changes or a follow-up, reply concisely in plain English (under ~75 words, no code jargon) on the same thread with `expect_reply=True`. "
                         "If he declined, leave it in Backlog (or cancel if asked) and confirm in 1 sentence with `expect_reply=False`."
                     )
-                    await self.app.respond(repo, prompt, (issue_id,) if issue_id else ())
+                    await self.app.respond(repo, prompt, (issue_id,) if issue_id else (), attachments=attachments)
                     processed += 1
                 except (OSError, RuntimeError, TimeoutError, ValueError) as error:
                     self.last_error = redact(str(error))[:400]

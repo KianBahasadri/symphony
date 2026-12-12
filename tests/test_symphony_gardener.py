@@ -449,8 +449,8 @@ class IdleNudgeAndEmailTests(unittest.IsolatedAsyncioTestCase):
         }
         forwarded = []
 
-        async def handle_reply(repo, prompt, issues=()):
-            forwarded.append((repo, issues, prompt))
+        async def handle_reply(repo, prompt, issues=(), attachments=()):
+            forwarded.append((repo, issues, prompt, attachments))
             # Replying on the existing thread is allowed even when daily new-email cap is reached.
             await self.app.tool("send_email", {
                 "repo": repo,
@@ -884,6 +884,69 @@ class IdleNudgeAndEmailTests(unittest.IsolatedAsyncioTestCase):
             "subject": "Plan", "body": "Got it, leaving in Backlog.", "expect_reply": False,
         })
         self.assertNotIn(AWAITING_REPLY_LABEL, [n["name"] for n in self.linear.issues["KIAN-504"]["labels"]["nodes"]])
+
+    async def test_gmail_reply_image_attachments_reach_chat_and_coordinator(self):
+        from email import message_from_bytes
+        from email.policy import default as EMAIL_POLICY
+        import json as _json
+        from symphony.gardener import _extract_email_images
+
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+        jpg_bytes = b"\xff\xd8\xff\xe0" + b"\x00" * 32
+        pdf_bytes = b"%PDF-1.7\nfake"
+
+        # Build a realistic multipart Gmail reply with inline PNG, attached JPEG, and a PDF (ignored).
+        msg = EmailMessage()
+        msg["From"] = "kian@example.test"
+        msg["To"] = "kian@example.test"
+        msg["Subject"] = "Re: [Fixture · KIAN-510] Screenshot?"
+        msg["Message-ID"] = "<kian-img-1@mail.gmail.com>"
+        msg["In-Reply-To"] = "<symphony-root@symphony.local>"
+        msg.set_content("See screenshot.\n\nOn Fri Symphony wrote:\n> Screenshot?")
+        msg.add_attachment(png_bytes, maintype="image", subtype="png", filename="shot.png", disposition="inline")
+        msg.add_attachment(jpg_bytes, maintype="application", subtype="octet-stream", filename="photo.jpg")
+        msg.add_attachment(pdf_bytes, maintype="application", subtype="pdf", filename="ignore.pdf")
+        parsed = message_from_bytes(msg.as_bytes(), policy=EMAIL_POLICY)
+        extracted = _extract_email_images(parsed)
+        self.assertEqual([(m, e) for m, e, _ in extracted], [("image/png", "png"), ("image/jpeg", "jpg")])
+        self.assertEqual(extracted[0][2], png_bytes)
+        self.assertEqual(extracted[1][2], jpg_bytes)
+
+        # End-to-end: image-only reply (empty body) is saved to chat images, attached to chat row, and passed to respond.
+        self.linear.add_issue("KIAN-510", title="UI polish", estimate=1, priority=2)
+        await self.app.tool("send_email", {
+            "repo": REPO, "issue_id": "KIAN-510", "subject": "Which layout?", "body": "Send a pic?",
+        })
+        tid = self.app.gardener.gmail.sent[-1]["threadId"]
+        self.app.gardener.gmail.replies[tid] = {
+            "messageId": "msg-img-only",
+            "rfcMessageId": "<kian-img-only@mail.gmail.com>",
+            "subject": "Re: Which layout?",
+            "from": "kian@example.test",
+            "body": "",
+            "images": extracted,
+        }
+        seen = []
+
+        async def capture_respond(repo, prompt, issues=(), attachments=()):
+            seen.append((repo, prompt, issues, attachments))
+            return "completed"
+
+        with patch.object(self.app, "respond", side_effect=capture_respond):
+            res = await self.app.gardener.poll_replies_once(manual=True)
+        self.assertEqual(res, {"status": "ok", "processed": 1})
+        self.assertEqual(len(seen), 1)
+        _repo, prompt, issues, attachments = seen[0]
+        self.assertEqual(issues, ("KIAN-510",))
+        self.assertIn("see attached image", prompt)
+        self.assertEqual(len(attachments), 2)
+        self.assertEqual([a["type"] for a in attachments], ["image/png", "image/jpeg"])
+        # Saved files exist on disk with exact bytes and are stored on the chat message row.
+        self.assertEqual(self.runner.chat_image_path(attachments[0]["name"]).read_bytes(), png_bytes)
+        self.assertEqual(self.runner.chat_image_path(attachments[1]["name"]).read_bytes(), jpg_bytes)
+        chat_row = self.runner.rows("SELECT text, attachments FROM chat WHERE repo=? ORDER BY id DESC LIMIT 1", (REPO,))[0]
+        self.assertIn("attached 2 images", chat_row["text"])
+        self.assertEqual(_json.loads(chat_row["attachments"]), attachments)
 
 
 if __name__ == "__main__":
