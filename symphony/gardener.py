@@ -383,8 +383,8 @@ def build_idle_nudge_prompt(issue, repo, *, age_days, stale_days, allow_autofix,
 
 How to handle it:
 1. Obvious, well-scoped bug ({'eligible for auto-dispatch' if can_autofix else 'NOT eligible for auto-dispatch on this issue'}): save a crisp `## Proposed Plan` with `symphony.set_plan` and move it to `Todo` with `symphony.set_issue_state` so Tier 1 fixes it. Never auto-dispatch billing, credentials, security, or ambiguous work.
-2. Well-declared except for ONE single question ({'Gmail ready' if gmail_ready else 'Gmail not configured'}): call `symphony.send_email` with `repo="{repo}"`, `issue_id="{issue.get('identifier')}"`, concise verified context, the single question, and your recommended default so Kian can reply directly.
-3. Underspecified / vague ({'eligible to email a plan' if can_plan_email else f'too young ({age_days:.1f}d < {stale_days}d) or Gmail not configured'}): inspect the repo, draft a concrete plan, and call `symphony.send_email` with `repo="{repo}"`, `issue_id="{issue.get('identifier')}"` asking Kian if it looks good to go ahead.
+2. Well-declared except for ONE single question ({'Gmail ready' if gmail_ready else 'Gmail not configured'}): call `symphony.send_email` with `repo="{repo}"`, `issue_id="{issue.get('identifier')}"`. Keep the email under ~75 words in plain everyday English (assume Kian does NOT know the code—no file paths, env vars, CLI flags, model IDs, or backticks): 1-2 short sentences of what matters, 1 simple question with numbered options, and a 1-line recommendation.
+3. Underspecified / vague ({'eligible to email a plan' if can_plan_email else f'too young ({age_days:.1f}d < {stale_days}d) or Gmail not configured'}): inspect the repo, decide the right approach, and call `symphony.send_email` with `repo="{repo}"`, `issue_id="{issue.get('identifier')}"`. Keep the email under ~100 words in plain everyday English (3-4 short bullets describing what will change for Kian—no file paths or code jargon—ending with "Reply 'go' to start, or let me know what to change.").
 4. Otherwise (blocked on humans/hardware/secrets, or vague and younger than {stale_days} days): leave it in Backlog and briefly note why in chat."""
 
 
@@ -758,11 +758,11 @@ class BacklogGardener:
                         + (f" regarding Linear issue `{issue_id}`" if issue_id else "")
                         + f" (Subject: {row['subject']}):\n\n{redact(reply['body'])}\n\n"
                         "Handle Kian's reply using your normal Symphony tools: "
-                        "if he approved or answered your question, save the finalized plan with `symphony.set_plan`, "
-                        "move the issue to `Todo` with `symphony.set_issue_state`, and send a short confirmation reply "
+                        "if he approved or answered your question, save the finalized technical plan with `symphony.set_plan`, "
+                        "move the issue to `Todo` with `symphony.set_issue_state`, and send a 1-2 sentence plain-English confirmation "
                         f"with `symphony.send_email(repo={repo!r}, thread_id={thread_id!r}, expect_reply=False, ...)`. "
-                        "If he asked for changes or a follow-up, reply on the same thread with `expect_reply=True`. "
-                        "If he declined, leave it in Backlog (or cancel if asked) and confirm briefly with `expect_reply=False`."
+                        "If he asked for changes or a follow-up, reply concisely in plain English (under ~75 words, no code jargon) on the same thread with `expect_reply=True`. "
+                        "If he declined, leave it in Backlog (or cancel if asked) and confirm in 1 sentence with `expect_reply=False`."
                     )
                     await self.app.respond(repo, prompt, (issue_id,) if issue_id else ())
                     processed += 1
