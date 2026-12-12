@@ -390,6 +390,8 @@ class IdleNudgeAndEmailTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res2["status"], "nudged")
         self.assertIn("NOT eligible for auto-dispatch", prompts[0])
         self.assertIn("eligible to email a plan", prompts[0])
+        self.assertIn("Project: Fixture", prompts[0])
+        self.assertIn("a `Context` section", prompts[0])
 
     async def test_send_email_tool_enforces_daily_limit_and_routes_gmail_reply_to_chat(self):
         issue = self.linear.add_issue("KIAN-210", title="Add CSV export", labels=("Feature",), estimate=2)
@@ -458,6 +460,46 @@ class IdleNudgeAndEmailTests(unittest.IsolatedAsyncioTestCase):
         blocked = self.linear.add_issue("KIAN-231", labels=("Bug",), blockers=("KIAN-1",))
         self._set_snapshot([unsure, blocked])
         self.assertEqual((await self.app.gardener.run_triage_once(manual=False))["status"], "idle")
+
+        # Easiest-first ranking: picks smaller estimate over higher-priority large ticket,
+        # auto-fixable small bug first, and ranks across repos (not alphabetically) while skipping blockedBy.
+        repo_z = "z-owner/zeta"
+        (self.runner.repo_dir(repo_z)).mkdir(parents=True, exist_ok=True)
+        big_high = self.linear.add_issue("KIAN-236", title="Big rewrite", labels=("Feature",), estimate=8, priority=1)
+        tiny_med = self.linear.add_issue("KIAN-237", title="Small polish", labels=("Feature",), estimate=1, priority=3)
+        tiny_bug = self.linear.add_issue("KIAN-238", title="Quick bug", labels=("Bug",), estimate=1, priority=4)
+        snap_blocked = {
+            **self.linear.add_issue("KIAN-239", title="Blocked bug", labels=("Bug",), estimate=1, priority=1),
+            "blockedBy": [{"identifier": "KIAN-1", "title": "Blocker"}],
+        }
+        self.app.issue_snapshot = [
+            {
+                "id": "p-a", "name": "Alpha", "repo": REPO,
+                "status": {"name": "In Progress", "type": "started"},
+                "issues": [big_high, snap_blocked],
+            },
+            {
+                "id": "p-z", "name": "Zeta", "repo": repo_z,
+                "status": {"name": "In Progress", "type": "started"},
+                "issues": [tiny_med],
+            },
+        ]
+        # Across repos, Zeta's 1-point ticket beats Alpha's 8-point urgent ticket (and Alpha's blockedBy bug is skipped).
+        self.assertEqual(
+            [(r, i["identifier"]) for r, i in self.app.gardener._find_candidates(limit=1, ignore_idle_window=True)],
+            [(repo_z, "KIAN-237")],
+        )
+        # Within a repo, auto-fixable 1-point bug beats 1-point feature, which beats 8-point urgent feature.
+        self.app.issue_snapshot[0]["issues"] = [big_high, tiny_med, tiny_bug]
+        self.assertEqual(
+            [(r, i["identifier"]) for r, i in self.app.gardener._find_candidates(limit=1, ignore_idle_window=True)],
+            [(REPO, "KIAN-238")],
+        )
+        self.app.issue_snapshot[0]["issues"] = [big_high, tiny_med]
+        self.assertEqual(
+            [(r, i["identifier"]) for r, i in self.app.gardener._find_candidates(limit=1, ignore_idle_window=True)],
+            [(REPO, "KIAN-237")],
+        )
 
         # Real Linear paused projects use status.name == "Paused" (often with type == "backlog") or type == "paused".
         ready = self.linear.add_issue("KIAN-232", labels=("Bug",))

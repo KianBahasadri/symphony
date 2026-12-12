@@ -101,6 +101,28 @@ def _is_sensitive_issue(issue):
     return bool(SENSITIVE_RE.search(blob))
 
 
+def _can_autofix_issue(issue, *, allow_autofix):
+    est = issue.get("estimate")
+    return (
+        allow_autofix
+        and _is_bug_issue(issue)
+        and (est is None or est <= GARDENER_MAX_AUTOFIX_ESTIMATE)
+        and not _is_sensitive_issue(issue)
+    )
+
+
+def _candidate_rank(issue, *, allow_autofix):
+    est = issue.get("estimate")
+    size = est if isinstance(est, (int, float)) and not isinstance(est, bool) and est > 0 else 999
+    priority = issue.get("priority") or 0
+    return (
+        0 if _can_autofix_issue(issue, allow_autofix=allow_autofix) else 1,
+        size,
+        priority if priority > 0 else 99,
+        str(issue.get("identifier") or ""),
+    )
+
+
 def _is_paused_project(project):
     if not isinstance(project, dict):
         return False
@@ -374,14 +396,12 @@ def build_idle_nudge_prompt(issue, repo, *, age_days, stale_days, allow_autofix,
         if isinstance(item, dict) and item.get("name")
     ]
     est = issue.get("estimate")
-    can_autofix = (
-        allow_autofix and _is_bug_issue(issue)
-        and (est is None or est <= GARDENER_MAX_AUTOFIX_ESTIMATE)
-        and not _is_sensitive_issue(issue)
-    )
+    can_autofix = _can_autofix_issue(issue, allow_autofix=allow_autofix)
     can_plan_email = gmail_ready and age_days >= stale_days
-    return f"""[Idle Backlog Check] Repository `{repo}` is idle. Inspect the relevant codebase files (read-only—do NOT edit files directly) and handle Backlog issue `{issue.get('identifier')}` using your normal Symphony tools:
+    project_name = str((issue.get("project") or {}).get("name") or "").strip() or repo.split("/")[-1]
+    return f"""[Idle Backlog Check] Repository `{repo}` (Project: {project_name}) is idle. Inspect the relevant codebase files (read-only—do NOT edit files directly) and handle Backlog issue `{issue.get('identifier')}` using your normal Symphony tools:
 
+- Project: {project_name} ({repo})
 - Identifier: {issue.get('identifier')}
 - Title: {redact(issue.get('title') or '')}
 - Priority: {issue.get('priorityLabel') or issue.get('priority')}
@@ -394,8 +414,12 @@ def build_idle_nudge_prompt(issue, repo, *, age_days, stale_days, allow_autofix,
 
 How to handle it:
 1. Obvious, well-scoped bug ({'eligible for auto-dispatch' if can_autofix else 'NOT eligible for auto-dispatch on this issue'}): save a crisp `## Proposed Plan` with `symphony.set_plan` and move it to `Todo` with `symphony.set_issue_state` so Tier 1 fixes it. Never auto-dispatch billing, credentials, security, or ambiguous work.
-2. Well-declared except for ONE single question ({'Gmail ready' if gmail_ready else 'Gmail not configured'}): call `symphony.send_email` with `repo="{repo}"`, `issue_id="{issue.get('identifier')}"`. Keep the email under ~75 words in plain everyday English (assume Kian does NOT know the code—no file paths, env vars, CLI flags, model IDs, or backticks): 1-2 short sentences of what matters, 1 simple question with numbered options, and a 1-line recommendation.
-3. Underspecified / vague ({'eligible to email a plan' if can_plan_email else f'too young ({age_days:.1f}d < {stale_days}d) or Gmail not configured'}): inspect the repo, decide the right approach, and call `symphony.send_email` with `repo="{repo}"`, `issue_id="{issue.get('identifier')}"`. Keep the email under ~100 words in plain everyday English (3-4 short bullets describing what will change for Kian—no file paths or code jargon—ending with "Reply 'go' to start, or let me know what to change.").
+2. Well-declared except for ONE single question ({'Gmail ready' if gmail_ready else 'Gmail not configured'}): call `symphony.send_email` with `repo="{repo}"`, `issue_id="{issue.get('identifier')}"`, subject starting with `[{project_name} · {issue.get('identifier')}]`. Write in plain everyday English (assume Kian does NOT know the code—no file paths, env vars, CLI flags, model IDs, or backticks). Format:
+   - Top section (under ~75 words): 1-2 short sentences on what matters, 1 simple question with numbered options, and a 1-line recommendation + reply prompt.
+   - Below a `---` divider, a `Context` section with: Project ({project_name}), Issue ({issue.get('identifier')} — title), Link ({issue.get('url') or ''}), and 2-4 plain-English sentences explaining what the app/issue is trying to do and the background Kian needs to answer.
+3. Underspecified / vague ({'eligible to email a plan' if can_plan_email else f'too young ({age_days:.1f}d < {stale_days}d) or Gmail not configured'}): inspect the repo, decide the right approach, and call `symphony.send_email` with `repo="{repo}"`, `issue_id="{issue.get('identifier')}"`, subject starting with `[{project_name} · {issue.get('identifier')}]`. Write in plain everyday English (no file paths or code jargon). Format:
+   - Top section (under ~100 words): 3-4 short bullets describing what will change for Kian, ending with "Reply 'go' to start, or let me know what to change."
+   - Below a `---` divider, a `Context` section with: Project ({project_name}), Issue ({issue.get('identifier')} — title), Link ({issue.get('url') or ''}), and 2-4 plain-English sentences explaining what the app/issue is about and why this plan makes sense.
 4. Otherwise (blocked on humans/hardware/secrets, or vague and younger than {stale_days} days): leave it in Backlog and briefly note why in chat."""
 
 
@@ -556,26 +580,29 @@ class BacklogGardener:
         now = time.time()
         idle_seconds = cfg["idleMinutes"] * 60
         max_open_threads = cfg["maxOpenThreadsPerRepo"]
-        seen_repos = set()
-        picked = []
+        allow_autofix = cfg["autoFixBugs"]
+        idle_by_repo = {}
+        best_by_repo = {}
         for project in snapshot:
             if not isinstance(project, dict) or _is_paused_project(project):
                 continue
             repo = str(project.get("repo") or "").strip()
-            if not repo or repo in seen_repos:
+            if not repo:
                 continue
-            if not self._repo_is_idle(
-                repo, idle_seconds=idle_seconds, max_open_threads=max_open_threads,
-                ignore_idle_window=ignore_idle_window,
-            ):
-                seen_repos.add(repo)
+            is_idle = idle_by_repo.get(repo)
+            if is_idle is None:
+                is_idle = self._repo_is_idle(
+                    repo, idle_seconds=idle_seconds, max_open_threads=max_open_threads,
+                    ignore_idle_window=ignore_idle_window,
+                )
+                idle_by_repo[repo] = is_idle
+            if not is_idle:
                 continue
-            backlog = []
             for issue in project.get("issues") or []:
                 state = issue.get("state") or {}
                 if state.get("name") != "Backlog" or state.get("type") != "backlog":
                     continue
-                if issue.get("blockers") or open_blockers(issue):
+                if issue.get("blockedBy") or open_blockers(issue):
                     continue
                 identifier = str(issue.get("identifier") or "").strip()
                 if not identifier:
@@ -586,15 +613,12 @@ class BacklogGardener:
                     same_version = prior["issue_updated"] == str(issue.get("updatedAt") or "")
                     if same_version and (not prior["eligible_after"] or now < prior["eligible_after"]):
                         continue
-                priority = issue.get("priority") or 0
-                backlog.append((priority if priority > 0 else 99, identifier, issue))
-            if backlog:
-                seen_repos.add(repo)
-                backlog.sort(key=lambda item: (item[0], item[1]))
-                picked.append((repo, backlog[0][2]))
-                if len(picked) >= limit:
-                    break
-        return picked
+                rank = _candidate_rank(issue, allow_autofix=allow_autofix)
+                current = best_by_repo.get(repo)
+                if current is None or rank < current[0]:
+                    best_by_repo[repo] = (rank, repo, issue)
+        ranked = sorted(best_by_repo.values(), key=lambda item: item[0])
+        return [(repo, issue) for _rank, repo, issue in ranked[:limit]]
 
     async def send_email_tool(self, args):
         """Generic coordinator MCP tool: send or reply to a Gmail thread and track replies for this repo."""

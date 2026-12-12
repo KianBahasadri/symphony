@@ -29,7 +29,7 @@ HEADING = re.compile(r"^ {0,3}#{1,2}[ \t]+\S")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 ISSUE_FIELDS = """
     id identifier title url description priority estimate updatedAt
-    state { id name type color } team { id } project { id status { name type } }
+    state { id name type color } team { id } project { id name status { name type } }
     labels(first: 50) { nodes { id name } }
 """
 ISSUE_RELATIONS = """

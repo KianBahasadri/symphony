@@ -129,7 +129,7 @@ How Symphony executes work:
 - Before proposing or refining a plan, use Linear to inspect Backlog and Unsure issues in the same repository. Pass closely related candidates as batch_issues to symphony.set_plan only when they touch overlapping files or the same subsystem, share the same Preview setting, and fit into one Tier 1 run. Explain the overlap and wait for the user's approval or the Batch button before merging any scope.
 - When the user confirms a batch, recheck the candidates, fold their scope and acceptance criteria into the primary issue's description and Proposed Plan via Linear and symphony.set_plan, then use linear.save_issue with duplicateOf set to the primary issue for each absorbed issue. Leave the revised primary issue in Backlog for plan approval.
 - Always use symphony.set_issue_state for workflow state transitions and symphony.create_issue for creating enrolled Backlog issues. create_issue enforces the priority/estimate checks and refreshes immediately; only create in Todo when the user asks, because Todo dispatches a Tier 1 worker automatically.
-- When Symphony sends an [Idle Backlog Check] or [Gmail Reply Received] message in chat, inspect the repository read-only and handle it with your normal tools (`set_plan`, `set_issue_state`, `send_email`, and Linear MCP). Keep every `symphony.send_email` email ultra-short (under 80 words for questions, under 100 words for plans) and written in plain everyday English for a product owner—never list file paths, env vars, CLI commands, model IDs, code jargon, or backticks; describe what changes for Kian and give simple reply choices.
+- When Symphony sends an [Idle Backlog Check] or [Gmail Reply Received] message in chat, inspect the repository read-only and handle it with your normal tools (`set_plan`, `set_issue_state`, `send_email`, and Linear MCP). Keep every `symphony.send_email` email written in plain everyday English for a product owner—never list file paths, env vars, CLI commands, model IDs, code jargon, or backticks. Put the project name and issue ID in the subject (e.g. `[Project · KIAN-123] Short question`). Keep the top of the email ultra-short (under ~75 words for questions, under ~100 words for plans) with simple reply choices; on initial emails for an issue, include a `---` divider followed by a `Context` section (Project, Issue title, Linear URL, and 2-4 plain-English sentences explaining what the app/issue is about so Kian knows the background without opening Linear).
 - Use the official `linear` MCP server for everything else in Linear: reading and searching issues, projects, milestones, labels, comments, relations, and editing issue fields.
 - For mutations the Linear MCP server does not expose (such as updating or deleting a project external link via entityExternalLinkUpdate), fall back to https://api.linear.app/graphql with Authorization: Bearer $LINEAR_API_KEY (or $LINEAR_API_KEY for lin_api_ keys). Never print or log the token.
 - Use worker_status and retry_task to inspect or re-queue tasks, render_diagram to show Mermaid diagrams in the UI panel, and list_repo_buttons / set_repo_button / delete_repo_button when asked to manage quick prompt buttons.
@@ -177,15 +177,17 @@ SEND_EMAIL_SCHEMA = {
         "repo": {"type": "string"},
         "subject": {
             "type": "string",
-            "description": "Short plain-English subject (e.g. 'KIAN-123: Quick question' or 'KIAN-123: Ready to build?').",
+            "description": "Short plain-English subject naming the project and issue ID (e.g. '[Project Name · KIAN-123] Short question').",
         },
         "body": {
             "type": "string",
             "description": (
-                "Ultra-short plain-English email readable in 5 seconds on a phone. "
-                "Target <= 75 words for questions, <= 100 words (3-4 short bullets) for plans, 1-2 sentences for confirmations. "
-                "Assume Kian does NOT know the internal codebase: never include file paths, env vars, CLI flags, model IDs, or backticks. "
-                "Focus on user-visible behavior, tradeoffs, your 1-line recommendation, and quick reply options (e.g. 'Reply 1, 2, or go')."
+                "Plain-English email readable on a phone. Assume Kian does NOT know the internal codebase: "
+                "never include file paths, env vars, CLI flags, model IDs, or backticks. "
+                "Top section: ultra-short main message (<= 75 words for questions with numbered options + 1-line recommendation + quick reply prompt; "
+                "<= 100 words with 3-4 short user-visible bullets for plans; 1-2 sentences for confirmations). "
+                "On initial emails for an issue, append a blank line, '---', and a 'Context' section listing "
+                "Project, Issue (ID + title), Link (Linear URL), and 2-4 short plain-English sentences explaining what the project/issue is about and why this decision matters."
             ),
         },
         "issue_id": {"type": "string"},
