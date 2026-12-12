@@ -5292,6 +5292,17 @@ class SharedAgentsImageTests(unittest.TestCase):
         self.assertIn("# Symphony global AGENTS.md", canonical)
         self.assertIn("billing", canonical)
         self.assertIn("sensitive security", canonical)
+        repo_agents = (root / "AGENTS.md").read_text()
+        for snippet in (
+            "**Trusted supply chain only—never download or execute unvetted third-party code on this machine or in our trusted environments.**",
+            "**Allowed sources:**",
+            "**No indie or unbacked third-party code:**",
+            "**Ask before making exceptions:**",
+        ):
+            self.assertIn(snippet, canonical)
+            self.assertIn(snippet, repo_agents)
+        self.assertTrue((root / "CLAUDE.md").is_symlink())
+        self.assertEqual(os.readlink(root / "CLAUDE.md"), "AGENTS.md")
         from symphony.antigravity import INSTRUCTIONS
         self.assertIn("billing", INSTRUCTIONS)
         self.assertIn("sensitive security", INSTRUCTIONS)

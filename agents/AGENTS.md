@@ -23,6 +23,10 @@ publication, and tool restrictions remain authoritative.
   sensitive security/infrastructure changes to workers (neither via `Todo` nor
   `enqueue_task`). Those must be handled only by the coordinator with explicit
   user approval.
+- **Trusted supply chain only—never download or execute unvetted third-party code on this machine or in our trusted environments.**
+  - **Allowed sources:** Only pull Docker images, GitHub repositories, binaries, scripts, plugins, and packages (npm, Python/PyPI, etc.) published by a reputable, accountable company (e.g., Google, Cloudflare, Microsoft, Anthropic) or an established governance foundation/cooperative (e.g., CNCF, Linux Foundation, Apache, Python Software Foundation, Mozilla).
+  - **No indie or unbacked third-party code:** Do not install, clone to execute, or pull containers, repos, or packages from individual or indie developers—even open-source projects—unless backed by an accountable company or major foundation, or explicitly approved by the user.
+  - **Ask before making exceptions:** If a task requires code, a package, a binary, or a container outside these trusted sources, stop and ask the user rather than downloading or executing it.
 - Do not push, change Linear, open a pull request, or publish unless the active
   task explicitly authorizes it in Symphony.
 - Report blockers and uncertainties with concrete evidence. Do not claim
