@@ -13,7 +13,9 @@ import json
 import re
 import smtplib
 from stat import S_ISREG
+import sys
 import time
+import traceback
 from uuid import uuid4
 
 from .execution import redact, register_secrets, write_private_text
@@ -820,7 +822,9 @@ class BacklogGardener:
                 await asyncio.wait_for(self._wake.wait(), timeout=poll_seconds)
             if self._wake.is_set():
                 continue
-            with suppress(OSError, RuntimeError, TimeoutError, ValueError):
-                await self.poll_replies_once()
-            with suppress(OSError, RuntimeError, TimeoutError, ValueError):
-                await self.run_triage_once(manual=False)
+            for step in (self.poll_replies_once, lambda: self.run_triage_once(manual=False)):
+                try:
+                    await step()
+                except Exception as error:
+                    self.last_error = redact(f"{type(error).__name__}: {error}")[:400]
+                    traceback.print_exc(file=sys.stderr)

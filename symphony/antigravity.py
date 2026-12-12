@@ -2062,8 +2062,9 @@ class Antigravity:
         items = self.activities.setdefault(repo, [])
         if len(items) >= ACTIVITY_ITEM_LIMIT:
             if item.get("kind") == "text" and items[-1].get("kind") == "text":
-                items[-1]["text"] = _clip_activity_text(items[-1]["text"] + item["text"], ACTIVITY_OUTPUT_LIMIT)
-            return items[-1]
+                items[-1]["text"] = _clip_activity_text(items[-1].get("text", "") + item["text"], ACTIVITY_OUTPUT_LIMIT)
+                return items[-1]
+            return None
         items.append(item)
         return item
 
@@ -2092,16 +2093,18 @@ class Antigravity:
         if item is None:
             text = chunk or thinking_full
             if text:
-                step_map[key] = self._append_activity(repo, {
+                added = self._append_activity(repo, {
                     "id": f"{attempt_prefix}think-{step_index}-{len(self.activities.get(repo, ()))}",
                     "kind": "thinking",
                     "text": _clip_activity_text(text, ACTIVITY_OUTPUT_LIMIT),
                     "state": done_state,
                 })
+                if added is not None:
+                    step_map[key] = added
             return
         if chunk:
-            item["text"] = _clip_activity_text(item["text"] + chunk, ACTIVITY_OUTPUT_LIMIT)
-        elif thinking_full and not item["text"]:
+            item["text"] = _clip_activity_text(item.get("text", "") + chunk, ACTIVITY_OUTPUT_LIMIT)
+        elif thinking_full and not item.get("text"):
             item["text"] = _clip_activity_text(thinking_full, ACTIVITY_OUTPUT_LIMIT)
         item["state"] = done_state
 
@@ -2130,7 +2133,7 @@ class Antigravity:
         key = (attempt_prefix, step_index, "tool")
         item = step_map.get(key)
         if item is None:
-            step_map[key] = self._append_activity(repo, {
+            added = self._append_activity(repo, {
                 "id": f"{attempt_prefix}tool-{step_index}-{len(self.activities.get(repo, ()))}",
                 "kind": "tool",
                 "name": name,
@@ -2140,6 +2143,8 @@ class Antigravity:
                 "output": output_text,
                 "duration": duration,
             })
+            if added is not None:
+                step_map[key] = added
             return True
         if name:
             item["name"] = name
@@ -2197,13 +2202,15 @@ class Antigravity:
             key = (attempt_prefix, step_index, "text")
             item = step_map.get(key)
             if item is None:
-                step_map[key] = self._append_activity(repo, {
+                added = self._append_activity(repo, {
                     "id": f"{attempt_prefix}text-{step_index}-{len(self.activities.get(repo, ()))}",
                     "kind": "text",
                     "text": delta,
                 })
+                if added is not None:
+                    step_map[key] = added
             else:
-                item["text"] += delta
+                item["text"] = _clip_activity_text(item.get("text", "") + delta, ACTIVITY_OUTPUT_LIMIT)
 
     @staticmethod
     def _persisted_activity(items, reply):

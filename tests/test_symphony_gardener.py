@@ -601,6 +601,61 @@ class IdleNudgeAndEmailTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.app.gardener.notify_autonomous_completion("KIAN-252", repo=REPO))
         self.assertEqual(len(self.linear.comments), 1)
 
+    async def test_activity_limit_overflow_does_not_crash_and_gardener_loop_recovers(self):
+        from symphony.antigravity import ACTIVITY_ITEM_LIMIT
+
+        # Fill activities to ACTIVITY_ITEM_LIMIT ending with a tool item (no "text" key).
+        step_map = {}
+        for idx in range(ACTIVITY_ITEM_LIMIT):
+            self.app.coordinator._record_stream_event(REPO, {
+                "event": "step_update",
+                "step_update": {"step_type": "tool", "step_index": idx, "tool_name": "read_file", "state": "DONE"},
+            }, step_map)
+        # Subsequent text and thinking deltas must not crash with KeyError('text').
+        for delta in ("Hello ", "world"):
+            self.app.coordinator._record_stream_event(REPO, {
+                "event": "step_update",
+                "step_update": {"step_type": "agent_response", "step_index": 999, "text_delta": delta},
+            }, step_map)
+        self.app.coordinator._record_stream_event(REPO, {
+            "event": "step_update",
+            "step_update": {"step_type": "thinking", "step_index": 1000, "thinking_delta": "thought 1"},
+        }, step_map)
+        self.app.coordinator._record_stream_event(REPO, {
+            "event": "step_update",
+            "step_update": {"step_type": "thinking", "step_index": 1000, "thinking_delta": "thought 2"},
+        }, step_map)
+        self.assertEqual(self.app.coordinator.streams[REPO], "Hello world")
+
+        # Gardener loop survives an unexpected exception in poll_replies_once and still runs triage.
+        triage_called = asyncio.Event()
+        wait_calls = 0
+
+        async def fake_wait():
+            nonlocal wait_calls
+            wait_calls += 1
+            if wait_calls == 1:
+                raise TimeoutError
+            await asyncio.Future()
+
+        async def fake_triage(*, manual=False):
+            triage_called.set()
+            return {"status": "idle"}
+
+        with patch.object(self.app.gardener, "poll_replies_once", AsyncMock(side_effect=KeyError("boom"))), \
+             patch.object(self.app.gardener, "run_triage_once", side_effect=fake_triage), \
+             patch.object(self.app.gardener._wake, "wait", side_effect=fake_wait), \
+             patch("symphony.gardener.traceback.print_exc"):
+            task = asyncio.create_task(self.app.gardener.loop())
+            try:
+                async with asyncio.timeout(2):
+                    await triage_called.wait()
+            finally:
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+        self.assertIn("KeyError", self.app.gardener.last_error)
+
 
 if __name__ == "__main__":
     unittest.main()
