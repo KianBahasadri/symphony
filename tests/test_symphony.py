@@ -5010,7 +5010,7 @@ class ChatHttpTests(unittest.TestCase):
         handler = self.get_handler("/api/config")
         handler.server = SimpleNamespace(app=SimpleNamespace(
             config_state=AsyncMock(return_value={
-                "gmail": {"configured": True, "malformed": False, "email": "kian@example.test"},
+                "mail": {"configured": True, "malformed": False, "email": "symphony@klever.lol", "recipient": "kian@example.test"},
                 "antigravity": {"signedIn": False, "account": {}, "login": None, "busy": False},
             }),
         ))
@@ -5034,10 +5034,15 @@ class ChatHttpTests(unittest.TestCase):
             h.do_POST()
             return h.send_response.call_args.args[0], h.wfile.getvalue().decode()
 
-        raw_ok = json.dumps({"action": "set_gmail_credentials", "email": "kian@example.test", "appPassword": canary}).encode()
+        raw_ok = json.dumps({
+            "action": "set_mail_credentials",
+            "email": "symphony@klever.lol",
+            "password": canary,
+            "recipient": "kian@example.test",
+        }).encode()
         self.assertEqual(post(raw_ok, sym=None)[0], 403)
         self.assertEqual(post(raw_ok, origin="https://evil.example")[0], 403)
-        bad_json = b'{"action":"set_gmail_credentials","appPassword":"' + canary.encode()
+        bad_json = b'{"action":"set_mail_credentials","password":"' + canary.encode()
         status, body = post(bad_json)
         self.assertEqual(status, 400)
         self.assertNotIn(canary, body)

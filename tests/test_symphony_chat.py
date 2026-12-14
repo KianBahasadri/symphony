@@ -2283,11 +2283,11 @@ class ChatBrowserTests(unittest.TestCase):
         finally:
             coarse.close()
 
-    def test_config_dialog_manages_gmail_and_antigravity_accounts(self):
+    def test_config_dialog_manages_mail_and_antigravity_accounts(self):
         self.page.fill("#message", "Keep composer draft")
         self.page.evaluate("""() => {
           window.__cfg = {
-            gmail: {configured: false, malformed: false, email: ""},
+            mail: {configured: false, malformed: false, email: "", recipient: ""},
             antigravity: {signedIn: false, account: {}, accounts: [], login: null, busy: false},
           };
           window.__cfgPosts = [];
@@ -2298,16 +2298,18 @@ class ChatBrowserTests(unittest.TestCase):
               if ((options.method || "GET") === "POST") {
                 const body = JSON.parse(options.body);
                 window.__cfgPosts.push(body);
-                if (body.action === "set_gmail_credentials") {
+                if (body.action === "set_mail_credentials") {
                   if (window.__failNextKey) {
                     window.__failNextKey = false;
                     return {ok: false, json: async () => ({error: "Rejected key."})};
                   }
-                  window.__cfg.gmail.configured = true;
-                  window.__cfg.gmail.email = body.email;
-                } else if (body.action === "clear_gmail_credentials") {
-                  window.__cfg.gmail.configured = false;
-                  window.__cfg.gmail.email = "";
+                  window.__cfg.mail.configured = true;
+                  window.__cfg.mail.email = body.email;
+                  window.__cfg.mail.recipient = body.recipient;
+                } else if (body.action === "clear_mail_credentials") {
+                  window.__cfg.mail.configured = false;
+                  window.__cfg.mail.email = "";
+                  window.__cfg.mail.recipient = "";
                 } else if (body.action === "antigravity_login") {
                   window.__cfg.antigravity.login = {url: "https://accounts.google.com/o/oauth2/auth?fixture=1"};
                 } else if (body.action === "antigravity_complete_login") {
@@ -2355,18 +2357,19 @@ class ChatBrowserTests(unittest.TestCase):
         }""")
         self.page.locator("#config-open").click()
         self.page.wait_for_function(
-            "document.getElementById('config-gmail-status').textContent.includes('Not configured.')")
-        self.page.fill("#config-gmail-email", "kian@example.test")
-        self.page.fill("#config-gmail-password", "canary-bad-pw")
-        self.page.locator("#config-gmail-save").click()
+            "document.getElementById('config-mail-status').textContent.includes('Not configured.')")
+        self.page.fill("#config-mail-email", "symphony@klever.lol")
+        self.page.fill("#config-mail-recipient", "kian@example.test")
+        self.page.fill("#config-mail-password", "canary-bad-pw")
+        self.page.locator("#config-mail-save").click()
         self.page.wait_for_function(
-            "document.getElementById('config-gmail-feedback').textContent.includes('Rejected key.')")
-        self.assertEqual(self.page.input_value("#config-gmail-password"), "canary-bad-pw")
-        self.page.fill("#config-gmail-password", "canary-good-pw")
-        self.page.locator("#config-gmail-save").click()
+            "document.getElementById('config-mail-feedback').textContent.includes('Rejected key.')")
+        self.assertEqual(self.page.input_value("#config-mail-password"), "canary-bad-pw")
+        self.page.fill("#config-mail-password", "canary-good-pw")
+        self.page.locator("#config-mail-save").click()
         self.page.wait_for_function(
-            "document.getElementById('config-gmail-status').textContent.includes('Connected as kian@example.test.')")
-        self.assertEqual(self.page.input_value("#config-gmail-password"), "")
+            "document.getElementById('config-mail-status').textContent.includes('Connected as symphony@klever.lol → kian@example.test.')")
+        self.assertEqual(self.page.input_value("#config-mail-password"), "")
         self.page.locator("#config-antigravity-signin").click()
         self.page.wait_for_function(
             "document.getElementById('config-antigravity-login').hidden === false")

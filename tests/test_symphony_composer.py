@@ -495,7 +495,7 @@ const doc = {
 let failNext = false;
 const posts = [];
 let state = {
-  gmail: {configured: false, malformed: false, email: ""},
+  mail: {configured: false, malformed: false, email: "", recipient: ""},
   antigravity: {signedIn: false, account: {}, login: null, busy: false},
 };
 const fetch = async (path, options = {}) => {
@@ -508,13 +508,15 @@ const fetch = async (path, options = {}) => {
       }
       const body = JSON.parse(options.body);
       posts.push(body);
-      if (body.action === "set_gmail_credentials") {
-        state.gmail.configured = true;
-        state.gmail.email = body.email;
+      if (body.action === "set_mail_credentials") {
+        state.mail.configured = true;
+        state.mail.email = body.email;
+        state.mail.recipient = body.recipient;
       }
-      if (body.action === "clear_gmail_credentials") {
-        state.gmail.configured = false;
-        state.gmail.email = "";
+      if (body.action === "clear_mail_credentials") {
+        state.mail.configured = false;
+        state.mail.email = "";
+        state.mail.recipient = "";
       }
       if (body.action === "antigravity_login") state.antigravity.login = {url: "https://example.test/auth"};
       if (body.action === "antigravity_cancel_login") state.antigravity.login = null;
@@ -531,26 +533,27 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
   draft.value = "Keep my draft";
   vm.runInContext('openConfig();', ctx);
   await new Promise((r) => setTimeout(r, 10));
-  doc.getElementById("config-gmail-email").value = "kian@example.test";
-  const input = doc.getElementById("config-gmail-password");
+  doc.getElementById("config-mail-email").value = "symphony@klever.lol";
+  doc.getElementById("config-mail-recipient").value = "kian@example.test";
+  const input = doc.getElementById("config-mail-password");
   input.value = "canary-bad-key";
   failNext = true;
-  await doc.getElementById("config-gmail-form").listeners.submit[0]({preventDefault() {}});
+  await doc.getElementById("config-mail-form").listeners.submit[0]({preventDefault() {}});
   await new Promise((r) => setTimeout(r, 10));
-  const afterError = {value: input.value, feedback: doc.getElementById("config-gmail-feedback").textContent};
+  const afterError = {value: input.value, feedback: doc.getElementById("config-mail-feedback").textContent};
   input.value = "canary-good-key";
-  await doc.getElementById("config-gmail-form").listeners.submit[0]({preventDefault() {}});
+  await doc.getElementById("config-mail-form").listeners.submit[0]({preventDefault() {}});
   await new Promise((r) => setTimeout(r, 10));
-  const afterSave = {value: input.value, status: doc.getElementById("config-gmail-status").textContent};
+  const afterSave = {value: input.value, status: doc.getElementById("config-mail-status").textContent};
   const agyCode = doc.getElementById("config-antigravity-code");
   agyCode.value = "stray-unsaved";
   vm.runInContext('closeConfig();', ctx);
   const afterClose = agyCode.value;
   vm.runInContext('openConfig();', ctx);
   await new Promise((r) => setTimeout(r, 10));
-  await doc.getElementById("config-gmail-clear").listeners.click[0]();
+  await doc.getElementById("config-mail-clear").listeners.click[0]();
   await new Promise((r) => setTimeout(r, 10));
-  const afterClear = {status: doc.getElementById("config-gmail-status").textContent, draft: draft.value};
+  const afterClear = {status: doc.getElementById("config-mail-status").textContent, draft: draft.value};
   console.log(JSON.stringify({posts, afterError, afterSave, afterClose, afterClear}));
 })();
 """
@@ -558,7 +561,7 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
         self.assertEqual(run.returncode, 0, run.stderr)
         result = json.loads(run.stdout)
         self.assertEqual(result["afterError"], {"value": "canary-bad-key", "feedback": "Rejected key."})
-        self.assertEqual(result["afterSave"], {"value": "", "status": "Connected as kian@example.test."})
+        self.assertEqual(result["afterSave"], {"value": "", "status": "Connected as symphony@klever.lol → kian@example.test."})
         self.assertEqual(result["afterClose"], "")
         self.assertEqual(result["afterClear"], {"status": "Not configured.", "draft": "Keep my draft"})
 

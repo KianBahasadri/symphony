@@ -55,14 +55,15 @@ const configGardenerRun = byId("config-gardener-run");
 const configGardenerReplies = byId("config-gardener-replies");
 const configGardenerRecent = byId("config-gardener-recent");
 const configGardenerFeedback = byId("config-gardener-feedback");
-const configGmailStatus = byId("config-gmail-status");
-const configGmailForm = byId("config-gmail-form");
-const configGmailEmail = byId("config-gmail-email");
-const configGmailPassword = byId("config-gmail-password");
-const configGmailSave = byId("config-gmail-save");
-const configGmailTest = byId("config-gmail-test");
-const configGmailClear = byId("config-gmail-clear");
-const configGmailFeedback = byId("config-gmail-feedback");
+const configMailStatus = byId("config-mail-status");
+const configMailForm = byId("config-mail-form");
+const configMailEmail = byId("config-mail-email");
+const configMailPassword = byId("config-mail-password");
+const configMailRecipient = byId("config-mail-recipient");
+const configMailSave = byId("config-mail-save");
+const configMailTest = byId("config-mail-test");
+const configMailClear = byId("config-mail-clear");
+const configMailFeedback = byId("config-mail-feedback");
 const configAutoUpdate = byId("config-auto-update");
 const hardStopDialog = byId("hard-stop-dialog");
 const hardStopWorkList = byId("hard-stop-work-list");
@@ -881,37 +882,40 @@ function renderGardenerConfig(gardener) {
   }
 }
 
-function renderGmailConfig(gmail) {
-  if (!configGmailStatus) return;
-  if (!gmail) {
-    setFeedback(configGmailStatus, "Loading Gmail status…");
-    for (const el of [configGmailEmail, configGmailPassword, configGmailSave]) {
+function renderMailConfig(mail) {
+  if (!configMailStatus) return;
+  if (!mail) {
+    setFeedback(configMailStatus, "Loading email status…");
+    for (const el of [configMailEmail, configMailPassword, configMailRecipient, configMailSave]) {
       if (el) el.disabled = true;
     }
-    if (configGmailTest) configGmailTest.hidden = true;
-    if (configGmailClear) configGmailClear.hidden = true;
+    if (configMailTest) configMailTest.hidden = true;
+    if (configMailClear) configMailClear.hidden = true;
     return;
   }
-  if (gmail.malformed) {
-    setFeedback(configGmailStatus, "Stored Gmail credentials are unreadable. Save new ones or remove them.", true);
-  } else if (gmail.configured) {
-    setFeedback(configGmailStatus, `Connected as ${gmail.email}.`);
+  if (mail.malformed) {
+    setFeedback(configMailStatus, "Stored email credentials are unreadable. Save new ones or remove them.", true);
+  } else if (mail.configured) {
+    setFeedback(configMailStatus, `Connected as ${mail.email} → ${mail.recipient}.`);
   } else {
-    setFeedback(configGmailStatus, "Not configured.");
+    setFeedback(configMailStatus, "Not configured.");
   }
-  if (configGmailEmail && !configGmailEmail.value && gmail.email) {
-    configGmailEmail.value = gmail.email;
+  if (configMailEmail && !configMailEmail.value && mail.email) {
+    configMailEmail.value = mail.email;
   }
-  for (const el of [configGmailEmail, configGmailPassword, configGmailSave]) {
+  if (configMailRecipient && !configMailRecipient.value && mail.recipient) {
+    configMailRecipient.value = mail.recipient;
+  }
+  for (const el of [configMailEmail, configMailPassword, configMailRecipient, configMailSave]) {
     if (el) el.disabled = configPending;
   }
-  if (configGmailTest) {
-    configGmailTest.hidden = !gmail.configured;
-    configGmailTest.disabled = configPending;
+  if (configMailTest) {
+    configMailTest.hidden = !mail.configured;
+    configMailTest.disabled = configPending;
   }
-  if (configGmailClear) {
-    configGmailClear.hidden = !gmail.configured && !gmail.malformed;
-    configGmailClear.disabled = configPending;
+  if (configMailClear) {
+    configMailClear.hidden = !mail.configured && !mail.malformed;
+    configMailClear.disabled = configPending;
   }
 }
 
@@ -1035,7 +1039,7 @@ function renderConfigProviders() {
   if (configAppearanceSyntaxTheme) configAppearanceSyntaxTheme.disabled = configPending;
   renderWorkerModelsConfig(data?.workerModels || null);
   renderGardenerConfig(data?.gardener || null);
-  renderGmailConfig(data?.gmail || null);
+  renderMailConfig(data?.mail || null);
   if (configAutoUpdate) {
     configAutoUpdate.checked = data?.autoUpdate !== false;
     configAutoUpdate.disabled = !data || configPending;
@@ -5010,7 +5014,7 @@ function buildSpotlightCatalog() {
     },
     {
       id: "cmd-config", category: "Command", label: "Open Config",
-      search: "config settings pause hard stop accounts antigravity gmail", shortcutId: "config",
+      search: "config settings pause hard stop accounts antigravity email mail", shortcutId: "config",
       run: () => openConfig(),
     },
     {
@@ -5334,28 +5338,29 @@ configGardenerRun?.addEventListener("click", () => {
   mutateConfig({action: "gardener_run_now"}, configGardenerFeedback, "Triggered Backlog triage in coordinator chat.");
 });
 configGardenerReplies?.addEventListener("click", () => {
-  mutateConfig({action: "gardener_poll_replies"}, configGardenerFeedback, "Checking Gmail replies…");
+  mutateConfig({action: "gardener_poll_replies"}, configGardenerFeedback, "Checking email replies…");
 });
-configGmailForm?.addEventListener("submit", async (event) => {
+configMailForm?.addEventListener("submit", async (event) => {
   event.preventDefault();
-  const email = (configGmailEmail?.value || "").trim();
-  const appPassword = (configGmailPassword?.value || "").trim();
-  if (!email || !appPassword) {
-    setFeedback(configGmailFeedback, "Enter your Gmail address and 16-character App Password.", true);
+  const email = (configMailEmail?.value || "").trim();
+  const password = (configMailPassword?.value || "").trim();
+  const recipient = (configMailRecipient?.value || "").trim();
+  if (!email || !password || !recipient) {
+    setFeedback(configMailFeedback, "Enter mailbox address, password, and recipient email.", true);
     return;
   }
   const ok = await mutateConfig(
-    {action: "set_gmail_credentials", email, appPassword},
-    configGmailFeedback,
-    "Gmail verified and saved.",
+    {action: "set_mail_credentials", email, password, recipient},
+    configMailFeedback,
+    "Email verified and saved.",
   );
-  if (ok && configGmailPassword) configGmailPassword.value = "";
+  if (ok && configMailPassword) configMailPassword.value = "";
 });
-configGmailTest?.addEventListener("click", () => {
-  mutateConfig({action: "test_gmail"}, configGmailFeedback, "Test email sent.");
+configMailTest?.addEventListener("click", () => {
+  mutateConfig({action: "test_mail"}, configMailFeedback, "Test email sent.");
 });
-configGmailClear?.addEventListener("click", () => {
-  mutateConfig({action: "clear_gmail_credentials"}, configGmailFeedback, "Gmail credentials removed.");
+configMailClear?.addEventListener("click", () => {
+  mutateConfig({action: "clear_mail_credentials"}, configMailFeedback, "Email credentials removed.");
 });
 configAutoUpdate?.addEventListener("change", () => {
   mutateConfig({action: "set_auto_update", autoUpdate: configAutoUpdate.checked},

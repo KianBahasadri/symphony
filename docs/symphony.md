@@ -317,7 +317,7 @@ changes, keeping subsequent turns lean (and adding a one-shot reminder after
 `/compact`).
 
 The **Config** button opens a dialog for controlling Symphony execution, managing
-**Models**, **Idle Backlog Triage**, **Gmail**, and **Antigravity** authentication, and viewing a
+**Models**, **Idle Backlog Triage**, **Email (`klever.lol` Mail)**, and **Antigravity** authentication, and viewing a
 read-only formatted Markdown copy of `agents/AGENTS.md` without starting a
 coordinator turn:
 
@@ -338,9 +338,9 @@ coordinator turn:
   (`action: "set_worker_models"`). Coordinator (default `gemini-4-neon-high`, synced with
   `/model`), Tier 1 (default `gemini-4-hydrogen-medium`), and Tier 2 (default
   `gemini-4-neon-medium`) each accept any available Antigravity (`agy`) model.
-- **Idle Backlog Triage & Gmail:** Optional idle nudge timer + generic
+- **Idle Backlog Triage & Email (`klever.lol` Mail):** Optional idle nudge timer + generic
   `symphony.send_email` MCP tool (`symphony/gardener.py`, controlled in **Config → Idle
-  Backlog Triage** and **Config → Gmail**). When an enrolled, non-paused repository has
+  Backlog Triage** and **Config → Email (klever.lol Mail)**). When an enrolled, non-paused repository has
   no active worker, coordinator turn, or reached open-email-thread cap (default 1 per
   repo) for the configured idle window (default 20 minutes) and coordinator quota is above
   30%, Symphony nudges up to `maxParallel` (default 1) idle repositories every
@@ -348,12 +348,12 @@ coordinator turn:
   with its easiest unblocked `Backlog` issue (preferring auto-fixable small bugs, then
   smallest estimate, then highest priority—both within a repo and across idle repos;
   skipping `Unsure`, skipping Linear projects whose status is `Paused`, automatically holding
-  background nudges and Gmail reply polling while a permitted Symphony update is building or
+  background nudges and email reply polling while a permitted Symphony update is building or
   ready, and deduplicating per `(issue, updatedAt)` in SQLite `triage_nudges` with automatic
   re-nudge once an under-`staleDays` issue ages past `staleDays`). The coordinator handles it with its normal tools (`set_plan`,
   `set_issue_state`, `send_email`, and Linear MCP):
   - Clear, small-to-medium `Bug`-labeled issues (estimate `<= 3`, non-sensitive) can be planned and
-    moved directly to `Todo` for Tier 1. When the daily email limit is reached (or Gmail is
+    moved directly to `Todo` for Tier 1. When the daily email limit is reached (or email is
     unconfigured), Idle Backlog Triage skips non-autofixable issues instead of burning
     coordinator turns on issues it cannot email about. Whenever any idle-triaged issue
     ships—whether autonomously or after an email approval—Symphony posts a Linear comment
@@ -369,21 +369,25 @@ coordinator turn:
     personal `LINEAR_API_KEY`. Both OAuth credentials are stripped from coordinator and
     worker subprocesses and redacted from logs.
   - Issues with one blocking question or stale vague issues (`>= staleDays`, default 3
-    days) can be emailed via `symphony.send_email` (Gmail `SMTP_SSL` `465` + `IMAP4_SSL`
-    `993` using a Google App Password from `myaccount.google.com/apppasswords`, verified
-    on save and stored privately at `home/.gemini/antigravity-cli/symphony-gmail.json`
-    mode `0600`, daily cap enforced in Python). While an email thread is waiting for a
+    days) can be emailed via `symphony.send_email` through Kian's in-cluster Stalwart mail
+    server (`http://stalwart.mail.svc.cluster.local:8080/jmap/`, using a dedicated
+    `symphony@klever.lol` mailbox minted via `./mail mint symphony` in `self-hosted`,
+    verified on save and stored privately at `home/.gemini/antigravity-cli/symphony-mail.json`
+    mode `0600`, daily cap enforced in Python; `Deployment/symphony` carries label
+    `mail.klever.lol/client: "true"` and `NetworkPolicy/symphony` allows TCP `8080` egress
+    to `stalwart` in `namespace: mail`). While an email thread is waiting for a
     reply (`expect_reply=True`), Symphony tags the Linear issue with the `Awaiting Reply`
     label (auto-creating the team label if missing) and skips it for further idle nudges;
     it automatically removes `Awaiting Reply` once you reply, the thread closes with
     `expect_reply=False`, or the issue moves out of `Backlog`.
-  - Authenticated Gmail replies (read exclusively from the account's `\Sent` mailbox over
-    IMAPS on tracked `email_threads`, ignoring Symphony's `X-Symphony-Gardener: outbound`
-    messages) are forwarded visibly into that repository's coordinator chat—including up to
-    4 PNG/JPEG/WebP image attachments or inline screenshots (5 MiB each, 10 MiB total),
-    rendered in the chat pane and passed to the coordinator via `attachments`—so the
-    coordinator acts on them directly. Active nudges/reply turns pause `GET /idle` so
-    `symphony-updater` waits cleanly.
+  - Authenticated replies (read from `symphony@klever.lol`'s INBOX over in-cluster JMAP on
+    tracked `email_threads`, ignoring Symphony's `X-Symphony-Gardener: outbound` messages,
+    strictly allowlisting the configured recipient address, and requiring Stalwart's topmost
+    `mail.klever.lol` `Authentication-Results` `dkim=pass` for external senders) are
+    forwarded visibly into that repository's coordinator chat—including up to 4 PNG/JPEG/WebP
+    image attachments or inline screenshots (5 MiB each, 10 MiB total), rendered in the chat
+    pane and passed to the coordinator via `attachments`—so the coordinator acts on them
+    directly. Active nudges/reply turns pause `GET /idle` so `symphony-updater` waits cleanly.
 - **Appearance:** Persists **Chat timestamps** (showing message timestamps in
   the chat pane) and **Theme** (`system`, `light`, or `dark`) in SQLite
   `settings` via `POST /api/config` (`action: "set_appearance"`).
@@ -569,8 +573,8 @@ Create the namespace and provide these Kubernetes secrets:
 | `symphony-webhook-serve` | Tailscale `serve.json` proxying only `/webhooks/linear/<LINEAR_WEBHOOK_PATH_TOKEN>` with Funnel enabled |
 
 Store input files outside this checkout with mode 0600. The Antigravity OAuth
-token (`home/.gemini/antigravity-cli/antigravity-oauth-token`), Gmail App
-Password (`home/.gemini/antigravity-cli/symphony-gmail.json`), and Tailscale node identities
+token (`home/.gemini/antigravity-cli/antigravity-oauth-token`), `klever.lol` Mail
+credentials (`home/.gemini/antigravity-cli/symphony-mail.json`), and Tailscale node identities
 live on their PVCs and persist across pod replacements; configure or rotate them
 through the Config dialog rather than Kubernetes secrets.
 

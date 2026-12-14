@@ -1,21 +1,20 @@
-"""Idle Backlog nudge timer + Gmail App Password (SMTP/IMAP) bridge for the coordinator."""
+"""Idle Backlog nudge timer + klever.lol Mail (in-cluster Stalwart JMAP) bridge for the coordinator."""
 
 import asyncio
+import base64
 from contextlib import suppress
 from datetime import datetime, timezone
-from email import message_from_bytes
-from email.message import EmailMessage
-from email.policy import default as EMAIL_POLICY
-from email.utils import parseaddr
 import html
-import imaplib
 import json
+import os
 import re
-import smtplib
 from stat import S_ISREG
 import sys
 import time
 import traceback
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote
+from urllib.request import Request, urlopen
 from uuid import uuid4
 
 from .execution import redact, register_secrets, write_private_text
@@ -23,12 +22,16 @@ from .runner import open_blockers
 from .services import CLOSED_STATES, ISSUE_ID, has_label
 
 
-GMAIL_SMTP_HOST = "smtp.gmail.com"
-GMAIL_SMTP_PORT = 465
-GMAIL_IMAP_HOST = "imap.gmail.com"
-GMAIL_IMAP_PORT = 993
-GMAIL_NET_TIMEOUT = 15
-GMAIL_CONFIG_NAME = "symphony-gmail.json"
+MAIL_JMAP_BASE_URL = "http://stalwart.mail.svc.cluster.local:8080"
+MAIL_AUTHSERV_ID = "mail.klever.lol"
+MAIL_NET_TIMEOUT = 15
+MAIL_CONFIG_NAME = "symphony-mail.json"
+JMAP_USING_MAIL = ("urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail")
+JMAP_USING_SEND = (
+    "urn:ietf:params:jmap:core",
+    "urn:ietf:params:jmap:mail",
+    "urn:ietf:params:jmap:submission",
+)
 SYMPHONY_ORIGIN_HEADER = "X-Symphony-Gardener"
 SYMPHONY_ORIGIN_VALUE = "outbound"
 REPLY_IMAGE_COUNT = 4
@@ -65,8 +68,8 @@ SENSITIVE_RE = re.compile(
 EMAIL_RE = re.compile(r"^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$")
 TAG_RE = re.compile(r"<[^>]+>")
 QUOTED_SPLIT_RE = re.compile(r"^\s*On .+wrote:\s*$", re.I)
-IMAP_LIST_RE = re.compile(r'^\(([^)]*)\)\s+"[^"]*"\s+(.+)$')
-MSG_ID_TOKEN_RE = re.compile(r"[^A-Za-z0-9.@_+-]")
+DKIM_PASS_RE = re.compile(r"\bdkim=pass\b", re.I)
+DKIM_DOMAIN_RE = re.compile(r"\bheader\.d=([a-z0-9.-]+)", re.I)
 
 
 def _parse_iso_timestamp(raw):
@@ -151,25 +154,8 @@ def strip_quoted_reply(body):
     return "\n".join(lines).strip()
 
 
-def _extract_email_body(msg):
-    html_fallback = ""
-    parts = msg.walk() if msg.is_multipart() else [msg]
-    for part in parts:
-        if part.is_multipart() or part.get_content_disposition() == "attachment":
-            continue
-        ctype = part.get_content_type()
-        try:
-            content = part.get_content()
-        except (KeyError, LookupError, ValueError):
-            payload = part.get_payload(decode=True)
-            content = payload.decode("utf-8", errors="replace") if isinstance(payload, (bytes, bytearray)) else ""
-        if not isinstance(content, str) or not content.strip():
-            continue
-        if ctype == "text/plain":
-            return content
-        if ctype == "text/html" and not html_fallback:
-            html_fallback = html.unescape(TAG_RE.sub(" ", content)).strip()
-    return html_fallback
+def _bare_msg_id(raw):
+    return str(raw or "").strip().strip("<>").strip()
 
 
 def _sniff_image_type(raw):
@@ -182,63 +168,95 @@ def _sniff_image_type(raw):
     return None
 
 
-def _extract_email_images(msg):
-    images = []
-    total = 0
-    parts = msg.walk() if msg.is_multipart() else [msg]
-    for part in parts:
-        if len(images) >= REPLY_IMAGE_COUNT:
-            break
-        if part.is_multipart():
+def _extract_jmap_body(msg):
+    values = msg.get("bodyValues") or {}
+    for part in msg.get("textBody") or []:
+        if not isinstance(part, dict):
             continue
-        ctype = (part.get_content_type() or "").lower()
-        disposition = (part.get_content_disposition() or "").lower()
+        pid = part.get("partId")
+        val = (values.get(pid) or {}).get("value") if pid in values else ""
+        if isinstance(val, str) and val.strip():
+            return val
+    for part in msg.get("htmlBody") or []:
+        if not isinstance(part, dict):
+            continue
+        pid = part.get("partId")
+        val = (values.get(pid) or {}).get("value") if pid in values else ""
+        if isinstance(val, str) and val.strip():
+            return html.unescape(TAG_RE.sub(" ", val)).strip()
+    return ""
+
+
+def _collect_jmap_image_blobs(msg):
+    candidates = []
+    seen = set()
+
+    def _visit(part):
+        if not isinstance(part, dict):
+            return
+        sub = part.get("subParts")
+        if isinstance(sub, list):
+            for child in sub:
+                _visit(child)
+            return
+        blob_id = str(part.get("blobId") or "").strip()
+        if not blob_id or blob_id in seen:
+            return
+        ctype = str(part.get("type") or "").lower()
+        disposition = str(part.get("disposition") or "").lower()
         if not (ctype.startswith("image/") or disposition in {"attachment", "inline"}):
-            continue
-        raw = part.get_payload(decode=True)
-        if not isinstance(raw, (bytes, bytearray)) or not raw:
-            continue
-        raw = bytes(raw)
-        detected = _sniff_image_type(raw)
-        if not detected:
-            continue
-        if len(raw) > REPLY_IMAGE_BYTES or total + len(raw) > REPLY_IMAGES_BYTES:
-            continue
-        mime, ext = detected
-        images.append((mime, ext, raw))
-        total += len(raw)
-    return images
+            return
+        if ctype.startswith("text/"):
+            return
+        size = int(part.get("size") or 0)
+        if size > REPLY_IMAGE_BYTES:
+            return
+        seen.add(blob_id)
+        candidates.append((blob_id, size))
+
+    for item in msg.get("attachments") or []:
+        _visit(item)
+    _visit(msg.get("bodyStructure"))
+    return candidates
 
 
-def _sent_mailbox(imap):
-    with suppress(OSError, imaplib.IMAP4.error):
-        typ, lines = imap.list()
-        if typ == "OK" and lines:
-            for raw in lines:
-                line = raw.decode("utf-8", errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
-                match = IMAP_LIST_RE.match(line.strip())
-                if match and r"\Sent" in match.group(1).split():
-                    name = match.group(2).strip()
-                    return name if name.startswith('"') else f'"{name}"'
-    return '"[Gmail]/Sent Mail"'
+def verify_reply_sender(msg, *, allowed_senders, local_domain, authserv_id=MAIL_AUTHSERV_ID):
+    """Return the verified sender email or None if untrusted/spoofed."""
+    senders = msg.get("from") or []
+    if len(senders) != 1 or not isinstance(senders[0], dict):
+        return None
+    sender_email = str(senders[0].get("email") or "").strip().lower()
+    if not sender_email or sender_email not in allowed_senders or "@" not in sender_email:
+        return None
+    sender_domain = sender_email.rsplit("@", 1)[1]
+    received = [str(h or "") for h in (msg.get("header:Received:all") or [])]
+    via_external_bridge = any("bridge." in h.lower() for h in received)
+    if local_domain and sender_domain == local_domain and not via_external_bridge:
+        return sender_email
+    auth_headers = msg.get("header:Authentication-Results:all") or []
+    if not auth_headers:
+        return None
+    top = re.sub(r"\s+", " ", str(auth_headers[0] or "")).strip().lower()
+    if not top.startswith(authserv_id.lower()):
+        return None
+    for clause in top.split(";")[1:]:
+        clause = clause.strip()
+        if DKIM_PASS_RE.search(clause):
+            d_match = DKIM_DOMAIN_RE.search(clause)
+            if d_match:
+                dkim_domain = d_match.group(1).rstrip(".")
+                if dkim_domain == sender_domain or dkim_domain.endswith("." + sender_domain):
+                    return sender_email
+    return None
 
 
-def _imap_uid_search(imap, header_name, needle):
-    token = MSG_ID_TOKEN_RE.sub("", str(needle or "").strip("<>"))
-    if not token:
-        return []
-    typ, data = imap.uid("SEARCH", None, "HEADER", header_name, token)
-    if typ != "OK" or not data or not data[0]:
-        return []
-    raw = data[0].decode("ascii", errors="ignore") if isinstance(data[0], (bytes, bytearray)) else str(data[0])
-    return [int(item) for item in raw.split() if item.isdigit()]
+class MailClient:
+    """Minimal stdlib JMAP client talking directly to in-cluster Stalwart (klever.lol Mail)."""
 
-
-class GmailClient:
-    """Minimal stdlib Gmail SMTP/IMAP client authenticated with a Google App Password."""
-
-    def __init__(self, config_path):
+    def __init__(self, config_path, *, base_url=None, authserv_id=MAIL_AUTHSERV_ID):
         self.config_path = config_path
+        self.base_url = str(base_url or os.environ.get("SYMPHONY_MAIL_URL") or MAIL_JMAP_BASE_URL).rstrip("/")
+        self.authserv_id = authserv_id
         self._register_saved_secrets()
 
     def _read_raw(self):
@@ -264,18 +282,20 @@ class GmailClient:
         data, malformed = self._read_raw()
         if malformed or not data:
             return
-        register_secrets([data.get("app_password")])
+        register_secrets([data.get("password")])
 
     def status(self):
         data, malformed = self._read_raw()
         if malformed:
-            return {"configured": False, "malformed": True, "email": ""}
+            return {"configured": False, "malformed": True, "email": "", "recipient": ""}
         email = str((data or {}).get("email") or "").strip()
-        pw = str((data or {}).get("app_password") or "").strip()
+        pw = str((data or {}).get("password") or "").strip()
+        recipient = str((data or {}).get("recipient") or "").strip()
         return {
-            "configured": bool(email and pw),
+            "configured": bool(email and pw and recipient),
             "malformed": False,
             "email": email,
+            "recipient": recipient,
         }
 
     def configured(self):
@@ -284,44 +304,115 @@ class GmailClient:
     def _credentials(self):
         data, malformed = self._read_raw()
         if malformed or not data:
-            raise RuntimeError("Gmail is not configured in Config.")
+            raise RuntimeError("Email is not configured in Config.")
         email = str(data.get("email") or "").strip()
-        pw = str(data.get("app_password") or "").strip()
-        if not (email and pw):
-            raise RuntimeError("Gmail is not configured in Config.")
-        return {"email": email, "app_password": pw}
+        pw = str(data.get("password") or "").strip()
+        recipient = str(data.get("recipient") or "").strip()
+        if not (email and pw and recipient):
+            raise RuntimeError("Email is not configured in Config.")
+        return {"email": email, "password": pw, "recipient": recipient}
 
-    def _verify_sync(self, email, app_password):
-        try:
-            with smtplib.SMTP_SSL(GMAIL_SMTP_HOST, GMAIL_SMTP_PORT, timeout=GMAIL_NET_TIMEOUT) as smtp:
-                smtp.login(email, app_password)
-        except (smtplib.SMTPException, OSError, TimeoutError) as error:
-            raise RuntimeError(f"Gmail SMTP login failed: {redact(str(error))[:200]}") from None
-        imap = None
-        try:
-            imap = imaplib.IMAP4_SSL(GMAIL_IMAP_HOST, GMAIL_IMAP_PORT, timeout=GMAIL_NET_TIMEOUT)
-            imap.login(email, app_password)
-            typ, _ = imap.select(_sent_mailbox(imap), readonly=True)
-            if typ != "OK":
-                raise RuntimeError("Could not open Gmail Sent Mail over IMAP.")
-        except (imaplib.IMAP4.error, OSError, TimeoutError) as error:
-            raise RuntimeError(f"Gmail IMAP login failed: {redact(str(error))[:200]}") from None
-        finally:
-            if imap is not None:
-                with suppress(OSError, imaplib.IMAP4.error):
-                    imap.logout()
+    @staticmethod
+    def _auth_header(email, password):
+        token = base64.b64encode(f"{email}:{password}".encode("utf-8")).decode("ascii")
+        return "Basic " + token
 
-    async def save_credentials(self, email, app_password):
-        clean_email = str(email or "").strip()
-        raw_pw = str(app_password or "")
-        clean_pw = re.sub(r"\s+", "", raw_pw)
+    def _http_json(self, path, email, password, payload=None):
+        headers = {
+            "Authorization": self._auth_header(email, password),
+            "Accept": "application/json",
+        }
+        body = None
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+            body = json.dumps(payload).encode("utf-8")
+        req = Request(self.base_url + path, data=body, headers=headers, method="POST" if body is not None else "GET")
+        try:
+            with urlopen(req, timeout=MAIL_NET_TIMEOUT) as resp:
+                return json.load(resp)
+        except HTTPError as error:
+            raise RuntimeError(f"Mail server HTTP {error.code}") from None
+        except (URLError, OSError, TimeoutError, ValueError) as error:
+            raise RuntimeError(f"Mail request failed: {redact(str(error))[:200]}") from None
+
+    def _http_blob(self, account_id, blob_id, email, password, limit):
+        url = f"{self.base_url}/jmap/download/{quote(account_id, safe='')}/{quote(blob_id, safe='')}/attachment"
+        req = Request(url, headers={"Authorization": self._auth_header(email, password)}, method="GET")
+        try:
+            with urlopen(req, timeout=MAIL_NET_TIMEOUT) as resp:
+                data = resp.read(limit + 1)
+                return None if len(data) > limit else data
+        except (HTTPError, URLError, OSError, TimeoutError):
+            return None
+
+    def _jmap_call(self, email, password, method_calls, *, using=JMAP_USING_MAIL):
+        data = self._http_json("/jmap/", email, password, {"using": list(using), "methodCalls": method_calls})
+        responses = data.get("methodResponses") if isinstance(data, dict) else None
+        if not isinstance(responses, list):
+            raise RuntimeError("Mail server returned malformed JMAP response.")
+        for name, body, _call_id in responses:
+            if name == "error":
+                detail = body.get("description") or body.get("type") or str(body) if isinstance(body, dict) else str(body)
+                raise RuntimeError(f"JMAP error: {redact(str(detail))[:200]}")
+        return responses
+
+    def _resolve_context(self, email, password):
+        session = self._http_json("/jmap/session", email, password)
+        primary = (session or {}).get("primaryAccounts") or {}
+        account_id = str(primary.get("urn:ietf:params:jmap:mail") or "").strip()
+        if not account_id or not primary.get("urn:ietf:params:jmap:submission"):
+            raise RuntimeError("Mailbox does not advertise JMAP mail and submission capabilities.")
+        responses = self._jmap_call(
+            email, password,
+            [
+                ["Mailbox/get", {"accountId": account_id, "ids": None}, "m1"],
+                ["Identity/get", {"accountId": account_id, "ids": None}, "i1"],
+            ],
+            using=JMAP_USING_SEND,
+        )
+        mailboxes = {}
+        identities = []
+        for name, body, _ in responses:
+            if name == "Mailbox/get":
+                for mb in body.get("list") or []:
+                    role = str(mb.get("role") or "").lower()
+                    if role and mb.get("id"):
+                        mailboxes[role] = mb["id"]
+            elif name == "Identity/get":
+                identities = body.get("list") or []
+        for required in ("inbox", "drafts", "sent"):
+            if required not in mailboxes:
+                raise RuntimeError(f"Mailbox is missing required {required} folder.")
+        identity = next(
+            (item for item in identities if str(item.get("email") or "").strip().lower() == email.lower()),
+            identities[0] if identities else None,
+        )
+        if not identity or not identity.get("id"):
+            raise RuntimeError("Mailbox has no sending identity.")
+        return {
+            "account_id": account_id,
+            "inbox_id": mailboxes["inbox"],
+            "drafts_id": mailboxes["drafts"],
+            "sent_id": mailboxes["sent"],
+            "identity_id": identity["id"],
+        }
+
+    def _verify_sync(self, email, password):
+        self._resolve_context(email, password)
+
+    async def save_credentials(self, email, password, recipient):
+        clean_email = str(email or "").strip().lower()
+        clean_pw = str(password or "").strip()
+        clean_recipient = str(recipient or "").strip().lower()
         if not EMAIL_RE.fullmatch(clean_email):
-            raise ValueError("Enter a valid Gmail address.")
+            raise ValueError("Enter a valid mailbox address (e.g. symphony@klever.lol).")
         if len(clean_pw) < 8:
-            raise ValueError("Enter your 16-character Google App Password.")
-        register_secrets([raw_pw.strip(), clean_pw])
+            raise ValueError("Enter the mailbox password (at least 8 characters).")
+        if not EMAIL_RE.fullmatch(clean_recipient):
+            raise ValueError("Enter a valid recipient email address.")
+        register_secrets([clean_pw])
         await asyncio.to_thread(self._verify_sync, clean_email, clean_pw)
-        payload = {"email": clean_email, "app_password": clean_pw}
+        payload = {"email": clean_email, "password": clean_pw, "recipient": clean_recipient}
         write_private_text(self.config_path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
         return self.status()
 
@@ -332,30 +423,67 @@ class GmailClient:
 
     def _send_sync(self, subject, body_text, *, thread_id="", in_reply_to="", references=""):
         creds = self._credentials()
-        rfc_id = f"<symphony-{uuid4().hex}@symphony.local>"
-        msg = EmailMessage()
-        msg["From"] = creds["email"]
-        msg["To"] = creds["email"]
-        msg["Subject"] = subject
-        msg["Message-ID"] = rfc_id
-        msg[SYMPHONY_ORIGIN_HEADER] = SYMPHONY_ORIGIN_VALUE
+        ctx = self._resolve_context(creds["email"], creds["password"])
+        sender_domain = creds["email"].rsplit("@", 1)[1]
+        bare_id = f"symphony-{uuid4().hex}@{sender_domain}"
+        rfc_id = f"<{bare_id}>"
+        email_obj = {
+            "mailboxIds": {ctx["drafts_id"]: True},
+            "from": [{"name": "Symphony", "email": creds["email"]}],
+            "to": [{"email": creds["recipient"]}],
+            "subject": subject,
+            "messageId": [bare_id],
+            f"header:{SYMPHONY_ORIGIN_HEADER}:asText": SYMPHONY_ORIGIN_VALUE,
+            "bodyValues": {"body": {"value": body_text, "isEncodingProblem": False, "isTruncated": False}},
+            "textBody": [{"partId": "body", "type": "text/plain"}],
+        }
         if in_reply_to:
-            msg["In-Reply-To"] = in_reply_to
-            ref_parts = [p for p in (thread_id, references, in_reply_to) if p]
-            dedup_refs = list(dict.fromkeys(" ".join(ref_parts).split()))
-            msg["References"] = " ".join(dedup_refs)
-        msg.set_content(body_text)
-        try:
-            with smtplib.SMTP_SSL(GMAIL_SMTP_HOST, GMAIL_SMTP_PORT, timeout=GMAIL_NET_TIMEOUT) as smtp:
-                smtp.login(creds["email"], creds["app_password"])
-                smtp.send_message(msg)
-        except (smtplib.SMTPException, OSError, TimeoutError) as error:
-            raise RuntimeError(f"Gmail send failed: {redact(str(error))[:200]}") from None
+            in_reply_bare = _bare_msg_id(in_reply_to)
+            email_obj["inReplyTo"] = [in_reply_bare]
+            ref_ids = list(dict.fromkeys(
+                _bare_msg_id(token)
+                for chunk in (thread_id, references, in_reply_to)
+                if chunk
+                for token in str(chunk).split()
+                if _bare_msg_id(token)
+            ))
+            email_obj["references"] = ref_ids
+        responses = self._jmap_call(
+            creds["email"], creds["password"],
+            [
+                ["Email/set", {"accountId": ctx["account_id"], "create": {"draft1": email_obj}}, "e1"],
+                ["EmailSubmission/set", {
+                    "accountId": ctx["account_id"],
+                    "create": {
+                        "sub1": {
+                            "identityId": ctx["identity_id"],
+                            "emailId": "#draft1",
+                            "envelope": {
+                                "mailFrom": {"email": creds["email"]},
+                                "rcptTo": [{"email": creds["recipient"]}],
+                            },
+                        }
+                    },
+                    "onSuccessUpdateEmail": {
+                        "#sub1": {
+                            f"mailboxIds/{ctx['drafts_id']}": None,
+                            f"mailboxIds/{ctx['sent_id']}": True,
+                            "keywords/$draft": None,
+                            "keywords/$seen": True,
+                        }
+                    },
+                }, "s1"],
+            ],
+            using=JMAP_USING_SEND,
+        )
+        for name, body, _ in responses:
+            if name in ("Email/set", "EmailSubmission/set") and body.get("notCreated"):
+                raise RuntimeError(f"Mail send rejected ({name}): {redact(str(body['notCreated']))[:200]}")
         return {
             "id": rfc_id,
             "threadId": thread_id or rfc_id,
             "rfcMessageId": rfc_id,
-            "to": creds["email"],
+            "to": creds["recipient"],
         }
 
     async def send(self, subject, body_text, *, thread_id="", in_reply_to="", references=""):
@@ -366,65 +494,89 @@ class GmailClient:
 
     def _find_reply_sync(self, thread_id, *, after_message_id=""):
         creds = self._credentials()
-        imap = None
-        try:
-            imap = imaplib.IMAP4_SSL(GMAIL_IMAP_HOST, GMAIL_IMAP_PORT, timeout=GMAIL_NET_TIMEOUT)
-            imap.login(creds["email"], creds["app_password"])
-            typ, _ = imap.select(_sent_mailbox(imap), readonly=True)
-            if typ != "OK":
-                raise RuntimeError("Could not open Gmail Sent Mail over IMAP.")
-            uids = set()
-            for header_name in ("Message-ID", "In-Reply-To", "References"):
-                uids.update(_imap_uid_search(imap, header_name, thread_id))
-            if after_message_id and after_message_id != thread_id:
-                for header_name in ("Message-ID", "In-Reply-To", "References"):
-                    uids.update(_imap_uid_search(imap, header_name, after_message_id))
-            if not uids:
-                return None
+        ctx = self._resolve_context(creds["email"], creds["password"])
+        responses = self._jmap_call(
+            creds["email"], creds["password"],
+            [
+                ["Email/query", {
+                    "accountId": ctx["account_id"],
+                    "filter": {"inMailbox": ctx["inbox_id"]},
+                    "sort": [{"property": "receivedAt", "isAscending": False}],
+                    "limit": 50,
+                }, "q1"],
+                ["Email/get", {
+                    "accountId": ctx["account_id"],
+                    "#ids": {"resultOf": "q1", "name": "Email/query", "path": "/ids"},
+                    "properties": [
+                        "id", "messageId", "inReplyTo", "references", "from", "subject", "receivedAt",
+                        "header:Authentication-Results:all", "header:Received:all",
+                        f"header:{SYMPHONY_ORIGIN_HEADER}:asText",
+                        "textBody", "htmlBody", "bodyValues", "attachments", "bodyStructure",
+                    ],
+                    "fetchTextBodyValues": True,
+                    "fetchHTMLBodyValues": True,
+                    "maxBodyValueBytes": 65536,
+                }, "g1"],
+            ],
+            using=JMAP_USING_MAIL,
+        )
+        messages = []
+        for name, body, _ in responses:
+            if name == "Email/get":
+                messages = list(reversed(body.get("list") or []))
+                break
 
-            parsed = []
-            for uid in sorted(uids):
-                ftyp, fdata = imap.uid("FETCH", str(uid), "(RFC822)")
-                if ftyp != "OK" or not fdata:
-                    continue
-                raw_bytes = next(
-                    (item[1] for item in fdata if isinstance(item, tuple) and isinstance(item[1], (bytes, bytearray))),
-                    None,
-                )
-                if not raw_bytes:
-                    continue
-                msg = message_from_bytes(raw_bytes, policy=EMAIL_POLICY)
-                msg_id = str(msg.get("Message-ID") or "").strip() or f"uid-{uid}"
-                parsed.append((uid, msg_id, msg))
-        except (imaplib.IMAP4.error, OSError, TimeoutError) as error:
-            raise RuntimeError(f"Gmail reply check failed: {redact(str(error))[:200]}") from None
-        finally:
-            if imap is not None:
-                with suppress(OSError, imaplib.IMAP4.error):
-                    imap.logout()
+        thread_bare = _bare_msg_id(thread_id)
+        anchor_bare = _bare_msg_id(after_message_id)
+        allowed_senders = {creds["recipient"].lower()}
+        local_domain = creds["email"].rsplit("@", 1)[1].lower()
 
-        anchor_indices = [idx for idx, (_, mid, _) in enumerate(parsed) if after_message_id and mid == after_message_id]
-        candidates = parsed[anchor_indices[-1] + 1:] if anchor_indices else parsed
-        anchor_token = after_message_id.strip("<>") if after_message_id else ""
-
-        for _uid, msg_id, msg in candidates:
-            if str(msg.get(SYMPHONY_ORIGIN_HEADER) or "").strip() == SYMPHONY_ORIGIN_VALUE:
+        for msg in messages:
+            if str(msg.get(f"header:{SYMPHONY_ORIGIN_HEADER}:asText") or "").strip() == SYMPHONY_ORIGIN_VALUE:
                 continue
-            if after_message_id and msg_id == after_message_id:
+            msg_ids = [_bare_msg_id(m) for m in (msg.get("messageId") or []) if _bare_msg_id(m)]
+            bare_mid = msg_ids[0] if msg_ids else f"jmap-{msg.get('id') or 'unknown'}"
+            if anchor_bare and bare_mid == anchor_bare:
                 continue
-            if not anchor_indices and anchor_token:
-                refs_blob = f"{msg.get('In-Reply-To') or ''} {msg.get('References') or ''}"
-                if anchor_token not in refs_blob:
+            refs = {
+                _bare_msg_id(item)
+                for field in ("inReplyTo", "references")
+                for item in (msg.get(field) or [])
+                if _bare_msg_id(item)
+            }
+            if anchor_bare:
+                if anchor_bare not in refs:
                     continue
-            body = strip_quoted_reply(_extract_email_body(msg))
-            images = _extract_email_images(msg)
+            elif thread_bare and thread_bare not in refs:
+                continue
+            verified_from = verify_reply_sender(
+                msg, allowed_senders=allowed_senders, local_domain=local_domain, authserv_id=self.authserv_id,
+            )
+            if not verified_from:
+                continue
+            body = strip_quoted_reply(_extract_jmap_body(msg))
+            images = []
+            total_bytes = 0
+            for blob_id, _size in _collect_jmap_image_blobs(msg):
+                if len(images) >= REPLY_IMAGE_COUNT:
+                    break
+                raw = self._http_blob(ctx["account_id"], blob_id, creds["email"], creds["password"], REPLY_IMAGE_BYTES)
+                if not raw:
+                    continue
+                detected = _sniff_image_type(raw)
+                if not detected or total_bytes + len(raw) > REPLY_IMAGES_BYTES:
+                    continue
+                mime, ext = detected
+                images.append((mime, ext, raw))
+                total_bytes += len(raw)
             if not body and not images:
                 continue
+            rfc_mid = f"<{bare_mid}>"
             return {
-                "messageId": msg_id,
-                "rfcMessageId": msg_id,
-                "subject": str(msg.get("Subject") or ""),
-                "from": parseaddr(str(msg.get("From") or ""))[1].strip().lower(),
+                "messageId": rfc_mid,
+                "rfcMessageId": rfc_mid,
+                "subject": str(msg.get("subject") or ""),
+                "from": verified_from,
                 "body": body[:8000],
                 "images": images,
             }
@@ -434,7 +586,7 @@ class GmailClient:
         return await asyncio.to_thread(self._find_reply_sync, thread_id, after_message_id=after_message_id)
 
 
-def build_idle_nudge_prompt(issue, repo, *, age_days, stale_days, allow_autofix, gmail_ready):
+def build_idle_nudge_prompt(issue, repo, *, age_days, stale_days, allow_autofix, mail_ready):
     labels = [
         str(item.get("name") or "")
         for item in ((issue.get("labels") or {}).get("nodes") if isinstance(issue.get("labels"), dict)
@@ -443,7 +595,7 @@ def build_idle_nudge_prompt(issue, repo, *, age_days, stale_days, allow_autofix,
     ]
     est = issue.get("estimate")
     can_autofix = _can_autofix_issue(issue, allow_autofix=allow_autofix)
-    can_plan_email = gmail_ready and age_days >= stale_days
+    can_plan_email = mail_ready and age_days >= stale_days
     project_name = str((issue.get("project") or {}).get("name") or "").strip() or repo.split("/")[-1]
     return f"""[Idle Backlog Check] Repository `{repo}` (Project: {project_name}) is idle. Inspect the relevant codebase files (read-only—do NOT edit files directly) and handle Backlog issue `{issue.get('identifier')}` using your normal Symphony tools:
 
@@ -460,25 +612,25 @@ def build_idle_nudge_prompt(issue, repo, *, age_days, stale_days, allow_autofix,
 
 How to handle it:
 1. Obvious, well-scoped bug ({'eligible for auto-dispatch' if can_autofix else 'NOT eligible for auto-dispatch on this issue'}): save a crisp `## Proposed Plan` with `symphony.set_plan` and move it to `Todo` with `symphony.set_issue_state` so Tier 1 fixes it. Never auto-dispatch billing, credentials, security, or ambiguous work.
-2. Well-declared except for ONE single question ({'Gmail ready' if gmail_ready else 'Gmail not configured'}): call `symphony.send_email` with `repo="{repo}"`, `issue_id="{issue.get('identifier')}"`, subject starting with `[{project_name} · {issue.get('identifier')}]`. Write in plain everyday English (assume Kian does NOT know the code—no file paths, env vars, CLI flags, model IDs, or backticks). Format:
+2. Well-declared except for ONE single question ({'Email ready' if mail_ready else 'Email not configured'}): call `symphony.send_email` with `repo="{repo}"`, `issue_id="{issue.get('identifier')}"`, subject starting with `[{project_name} · {issue.get('identifier')}]`. Write in plain everyday English (assume Kian does NOT know the code—no file paths, env vars, CLI flags, model IDs, or backticks). Format:
    - Top section: keep it short and scannable—what matters, one simple question with numbered options, a brief recommendation, and how to reply.
    - Below a `---` divider, a `Context` section with: Project ({project_name}), Issue ({issue.get('identifier')} — title), Link ({issue.get('url') or ''}), and a brief plain-English explanation of what the app/issue is trying to do and the background Kian needs to answer.
-3. Underspecified / vague ({'eligible to email a plan' if can_plan_email else f'too young ({age_days:.1f}d < {stale_days}d) or Gmail not configured'}): inspect the repo, decide the right approach, and call `symphony.send_email` with `repo="{repo}"`, `issue_id="{issue.get('identifier')}"`, subject starting with `[{project_name} · {issue.get('identifier')}]`. Write in plain everyday English (no file paths or code jargon). Format:
+3. Underspecified / vague ({'eligible to email a plan' if can_plan_email else f'too young ({age_days:.1f}d < {stale_days}d) or Email not configured'}): inspect the repo, decide the right approach, and call `symphony.send_email` with `repo="{repo}"`, `issue_id="{issue.get('identifier')}"`, subject starting with `[{project_name} · {issue.get('identifier')}]`. Write in plain everyday English (no file paths or code jargon). Format:
    - Top section: keep it short and scannable—a few plain-English bullets describing what will change for Kian, ending with "Reply 'go' to start, or let me know what to change."
    - Below a `---` divider, a `Context` section with: Project ({project_name}), Issue ({issue.get('identifier')} — title), Link ({issue.get('url') or ''}), and a brief plain-English explanation of what the app/issue is about and why this plan makes sense.
 4. Otherwise (blocked on humans/hardware/secrets, or vague and younger than {stale_days} days): leave it in Backlog and briefly note why in chat."""
 
 
 class BacklogGardener:
-    """Thin idle-Backlog nudge timer + Gmail send_email/reply bridge into each repo's coordinator chat."""
+    """Thin idle-Backlog nudge timer + klever.lol Mail send_email/reply bridge into each repo's coordinator chat."""
 
     def __init__(self, app):
         self.app = app
         self.runner = app.runner
         self.coordinator = app.coordinator
         self.linear = app.linear
-        gmail_path = self.coordinator.home_dir / ".gemini" / "antigravity-cli" / GMAIL_CONFIG_NAME
-        self.gmail = GmailClient(gmail_path)
+        mail_path = self.coordinator.home_dir / ".gemini" / "antigravity-cli" / MAIL_CONFIG_NAME
+        self.mail = MailClient(mail_path)
         self.active = False
         self.active_issue = ""
         self._active_issues = set()
@@ -627,7 +779,7 @@ class BacklogGardener:
         idle_seconds = cfg["idleMinutes"] * 60
         max_open_threads = cfg["maxOpenThreadsPerRepo"]
         allow_autofix = cfg["autoFixBugs"]
-        gmail_budget = self.gmail.configured() and self._emails_sent_today() < cfg["dailyEmailLimit"]
+        mail_budget = self.mail.configured() and self._emails_sent_today() < cfg["dailyEmailLimit"]
         idle_by_repo = {}
         best_by_repo = {}
         active_thread_issues = {
@@ -658,7 +810,7 @@ class BacklogGardener:
                 identifier = str(issue.get("identifier") or "").strip()
                 if not identifier or identifier in active_thread_issues or has_label(issue, AWAITING_REPLY_LABEL):
                     continue
-                if not gmail_budget and not _can_autofix_issue(issue, allow_autofix=allow_autofix):
+                if not mail_budget and not _can_autofix_issue(issue, allow_autofix=allow_autofix):
                     continue
                 prior_rows = self.runner.rows("SELECT * FROM triage_nudges WHERE issue=?", (identifier,))
                 if prior_rows:
@@ -701,7 +853,7 @@ class BacklogGardener:
             return False
 
     async def send_email_tool(self, args):
-        """Generic coordinator MCP tool: send or reply to a Gmail thread and track replies for this repo."""
+        """Generic coordinator MCP tool: send or reply to an email thread and track replies for this repo."""
         if not isinstance(args, dict):
             raise ValueError("Expected an object of send_email arguments.")
         repo = str(args.get("repo") or "").strip().lower()
@@ -714,8 +866,8 @@ class BacklogGardener:
             raise ValueError("send_email requires non-empty subject and body.")
         if issue_id and not ISSUE_ID.fullmatch(issue_id):
             raise ValueError("Use an uppercase Linear issue identifier for issue_id.")
-        if not self.gmail.configured():
-            raise ValueError("Gmail is not configured in Config → Gmail.")
+        if not self.mail.configured():
+            raise ValueError("Email is not configured in Config → Email.")
 
         in_reply_to = ""
         existing = None
@@ -735,7 +887,7 @@ class BacklogGardener:
             if self._emails_sent_today() >= limit:
                 raise ValueError(f"Daily email limit ({limit}) reached; try again later.")
 
-        sent = await self.gmail.send(subject, body, thread_id=thread_id, in_reply_to=in_reply_to)
+        sent = await self.mail.send(subject, body, thread_id=thread_id, in_reply_to=in_reply_to)
         now = time.time()
         with self.runner.db:
             self.runner.db.execute(
@@ -780,7 +932,7 @@ class BacklogGardener:
             self._record_nudge(identifier, repo, live.get("updatedAt") or "", eligible_after=eligible_after)
             recorded_nudge = True
 
-            gmail_ready = self.gmail.configured() and self._emails_sent_today() < cfg["dailyEmailLimit"]
+            mail_ready = self.mail.configured() and self._emails_sent_today() < cfg["dailyEmailLimit"]
             self.app.busy_repos.add(repo)
             marked_busy = True
             self.runner.chat(
@@ -791,7 +943,7 @@ class BacklogGardener:
             prompt = build_idle_nudge_prompt(
                 live, repo,
                 age_days=age_days, stale_days=cfg["staleDays"],
-                allow_autofix=cfg["autoFixBugs"], gmail_ready=gmail_ready,
+                allow_autofix=cfg["autoFixBugs"], mail_ready=mail_ready,
             )
             await self.app.respond(repo, prompt, (identifier,))
             return {"status": "nudged", "issue": identifier, "repo": repo}
@@ -847,7 +999,7 @@ class BacklogGardener:
             return results[0]
 
     async def poll_replies_once(self, *, manual=False):
-        if not self.gmail.configured():
+        if not self.mail.configured():
             return {"status": "unconfigured", "processed": 0}
         if not manual and (self.runner.is_holding_dispatch() or self.app._manual_pause()):
             return {"status": "paused", "processed": 0}
@@ -885,7 +1037,7 @@ class BacklogGardener:
                                 )
                             await self._sync_awaiting_label(issue_id, False, live=live)
                             continue
-                    reply = await self.gmail.find_reply(thread_id, after_message_id=row["last_message_id"])
+                    reply = await self.mail.find_reply(thread_id, after_message_id=row["last_message_id"])
                     if not reply:
                         if issue_id and live and not has_label(live, AWAITING_REPLY_LABEL):
                             await self._sync_awaiting_label(issue_id, True, live=live)
@@ -912,7 +1064,7 @@ class BacklogGardener:
                     self.runner.chat("system", f"Email reply from Kian on {label}:\n> {chat_preview}", attachments, repo=repo)
                     prompt_body = redact(reply_body) if reply_body else "(no text — see attached image(s))"
                     prompt = (
-                        f"[Gmail Reply Received] Kian replied to your email thread `{thread_id}`"
+                        f"[Email Reply Received] Kian replied to your email thread `{thread_id}`"
                         + (f" regarding Linear issue `{issue_id}`" if issue_id else "")
                         + f" (Subject: {row['subject']}):\n\n{prompt_body}\n\n"
                         "Handle Kian's reply naturally using your normal Symphony tools: "
@@ -938,7 +1090,7 @@ class BacklogGardener:
         return {"status": "ok", "processed": processed}
 
     async def notify_autonomous_completion(self, issue_id, *, repo="", tier_label="Tier 1", revision=""):
-        """Mention the workspace owner in Linear (and reply on any Gmail thread) when a triaged issue ships."""
+        """Mention the workspace owner in Linear (and reply on any email thread) when a triaged issue ships."""
         nudge_rows = self.runner.rows(
             "SELECT repo, notified FROM triage_nudges WHERE issue=?", (issue_id,),
         )
@@ -966,7 +1118,7 @@ class BacklogGardener:
                 if revision:
                     lines.append(f"- Commit: `{revision[:12]}`")
                 await self.linear.comment(live["id"], "\n".join(lines))
-            if email_rows and self.gmail.configured():
+            if email_rows and self.mail.configured():
                 thread = email_rows[0]
                 subject = thread["subject"] or f"{issue_id} shipped"
                 if not subject.lower().startswith("re:"):
@@ -977,7 +1129,7 @@ class BacklogGardener:
                 body = f"Done — shipped {issue_id} ({title}) to main via {tier_label}{rev_note}."
                 if url:
                     body += f"\n\n{url}"
-                sent = await self.gmail.send(
+                sent = await self.mail.send(
                     subject, body,
                     thread_id=thread["thread_id"],
                     in_reply_to=thread["rfc_message_id"],
@@ -988,7 +1140,7 @@ class BacklogGardener:
                         (sent["id"], sent["rfcMessageId"], time.time(), thread["thread_id"]),
                     )
             if target_repo:
-                extra = " + Gmail reply" if (email_rows and self.gmail.configured()) else ""
+                extra = " + email reply" if (email_rows and self.mail.configured()) else ""
                 self.runner.chat(
                     "system",
                     f"Posted Linear completion mention{extra} for {issue_id} ({tier_label}).",

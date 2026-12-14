@@ -10,7 +10,9 @@ spec:
     matchLabels: {app: symphony}
   template:
     metadata:
-      labels: {app: symphony}
+      labels:
+        app: symphony
+        mail.klever.lol/client: "true"
     spec:
       serviceAccountName: symphony
       automountServiceAccountToken: true

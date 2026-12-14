@@ -95,6 +95,11 @@ spec:
       ports:
         - {port: 6443, protocol: TCP}
     - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: mail}}
+          podSelector: {matchLabels: {app: stalwart}}
+      ports:
+        - {port: 8080, protocol: TCP}
+    - to:
         - ipBlock:
             cidr: 0.0.0.0/0
             except:
@@ -108,8 +113,6 @@ spec:
               - 224.0.0.0/4
       ports:
         - {port: 443, protocol: TCP}
-        - {port: 465, protocol: TCP}
-        - {port: 993, protocol: TCP}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

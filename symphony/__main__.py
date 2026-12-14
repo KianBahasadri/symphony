@@ -66,9 +66,9 @@ APPEARANCE_THEMES = {"system", "light", "dark"}
 SYNTAX_THEMES = {"neutral", "github", "nord"}
 CONFIG_ACTION_FIELDS = {
     "set_worker_models": {"action", "coordinator", "tier1", "tier2"},
-    "set_gmail_credentials": {"action", "email", "appPassword"},
-    "clear_gmail_credentials": {"action"},
-    "test_gmail": {"action"},
+    "set_mail_credentials": {"action", "email", "password", "recipient"},
+    "clear_mail_credentials": {"action"},
+    "test_mail": {"action"},
     "gardener_run_now": {"action"},
     "gardener_poll_replies": {"action"},
     "antigravity_login": {"action"},
@@ -1242,7 +1242,7 @@ class Symphony:
             "appearance": self.appearance_state(),
             "workerModels": self.worker_models_state(),
             "gardener": self.gardener.state(),
-            "gmail": self.gardener.gmail.status(),
+            "mail": self.gardener.mail.status(),
             "autoUpdate": self.runner.auto_update_enabled(),
             "coordinatorSecrets": sorted(self.coordinator.coordinator_secrets),
             "customMcpServers": self.coordinator.custom_mcp_servers,
@@ -1290,14 +1290,14 @@ class Symphony:
             })
             self.coordinator.status_wake.set()
             self.runner.wake.set()
-        elif action == "set_gmail_credentials":
-            await self.gardener.gmail.save_credentials(body["email"], body["appPassword"])
-        elif action == "clear_gmail_credentials":
-            self.gardener.gmail.clear_credentials()
-        elif action == "test_gmail":
-            await self.gardener.gmail.send(
-                "[Symphony] Gmail connection test",
-                "Symphony Gmail integration is connected and ready for idle Backlog triage.",
+        elif action == "set_mail_credentials":
+            await self.gardener.mail.save_credentials(body["email"], body["password"], body["recipient"])
+        elif action == "clear_mail_credentials":
+            self.gardener.mail.clear_credentials()
+        elif action == "test_mail":
+            await self.gardener.mail.send(
+                "[Symphony] Mail connection test",
+                "Symphony klever.lol Mail integration is connected and ready for idle Backlog triage.",
             )
         elif action == "set_gardener_settings":
             allowed = {
