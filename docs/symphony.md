@@ -345,21 +345,22 @@ coordinator turn:
   repo) for the configured idle window (default 20 minutes) and coordinator quota is above
   30%, Symphony nudges up to `maxParallel` (default 1) idle repositories every
   `pollMinutes` (default 2 minutes) visibly inside each repository's existing chat pane
-  with its easiest unblocked `Backlog` issue (preferring auto-fixable small bugs, then
+  with its easiest unblocked `Backlog` issue (preferring auto-dispatchable issues, then
   smallest estimate, then highest priority—both within a repo and across idle repos;
   skipping `Unsure`, skipping Linear projects whose status is `Paused`, automatically holding
   background nudges and email reply polling while a permitted Symphony update is building or
   ready, and deduplicating per `(issue, updatedAt)` in SQLite `triage_nudges` with automatic
   re-nudge once an under-`staleDays` issue ages past `staleDays`). The coordinator handles it with its normal tools (`set_plan`,
   `set_issue_state`, `send_email`, and Linear MCP):
-  - Clear, small-to-medium `Bug`-labeled issues (estimate `<= 3`, non-sensitive) can be planned and
-    moved directly to `Todo` for Tier 1. When the daily email limit is reached (or email is
-    unconfigured), Idle Backlog Triage skips non-autofixable issues instead of burning
-    coordinator turns on issues it cannot email about. Whenever any idle-triaged issue
-    ships—whether autonomously or after an email approval—Symphony posts a Linear comment
-    mentioning the workspace owner's Linear profile URL (`actor=app` OAuth triggers a native
-    Linear notification) and, if an email thread existed, replies once on that thread to
-    confirm it shipped.
+  - Clear, well-scoped Backlog issues of any label (estimate `<= 3`, non-sensitive) can be
+    planned and moved directly to `Todo` without emailing first (passing `preview=True` for
+    visual/UI work so Symphony emails walkthrough screenshots and video before merging).
+    When the daily email limit is reached (or email is unconfigured), Idle Backlog Triage
+    skips non-auto-dispatchable issues instead of burning coordinator turns on issues it
+    cannot email about. Whenever any idle-triaged issue ships—whether autonomously or after
+    an email approval—Symphony posts a Linear comment mentioning the workspace owner's
+    Linear profile URL (`actor=app` OAuth triggers a native Linear notification) and, if an
+    email thread existed, replies once on that thread to confirm it shipped.
   - **Linear OAuth (`client_credentials`):** When `LINEAR_OAUTH_CLIENT_ID` and
     `LINEAR_OAUTH_CLIENT_SECRET` are set in `secret/symphony-api` (via
     `set-linear-oauth.sh`), Symphony automatically mints and renews 30-day `lin_oauth_`

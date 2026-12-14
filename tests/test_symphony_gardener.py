@@ -439,7 +439,7 @@ class IdleNudgeAndEmailTests(unittest.IsolatedAsyncioTestCase):
         # Once the issue ages past staleDays (eligible_after expires), it becomes eligible again.
         stale = self.linear.add_issue(
             "KIAN-201", title="Fix off-by-one crash in parser", description="Vague.",
-            labels=("Feature",), estimate=3, age_days=4.0, updated_at=bug["updatedAt"],
+            labels=("Feature",), estimate=5, age_days=4.0, updated_at=bug["updatedAt"],
         )
         self._set_snapshot([stale])
         with self.runner.db:
@@ -522,12 +522,12 @@ class IdleNudgeAndEmailTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.app.gardener.run_triage_once(manual=False))["status"], "idle")
 
         # Easiest-first ranking: picks smaller estimate over higher-priority large ticket,
-        # auto-fixable small bug first, and ranks across repos (not alphabetically) while skipping blockedBy.
+        # auto-dispatchable issues (<= 3 pts, any label) first, and ranks across repos while skipping blockedBy.
         repo_z = "z-owner/zeta"
         (self.runner.repo_dir(repo_z)).mkdir(parents=True, exist_ok=True)
         big_high = self.linear.add_issue("KIAN-236", title="Big rewrite", labels=("Feature",), estimate=8, priority=1)
         tiny_med = self.linear.add_issue("KIAN-237", title="Small polish", labels=("Feature",), estimate=1, priority=3)
-        tiny_bug = self.linear.add_issue("KIAN-238", title="Quick bug", labels=("Bug",), estimate=1, priority=4)
+        tiny_low = self.linear.add_issue("KIAN-238", title="Quick bug", labels=("Bug",), estimate=1, priority=4)
         snap_blocked = {
             **self.linear.add_issue("KIAN-239", title="Blocked bug", labels=("Bug",), estimate=1, priority=1),
             "blockedBy": [{"identifier": "KIAN-1", "title": "Blocker"}],
@@ -549,11 +549,11 @@ class IdleNudgeAndEmailTests(unittest.IsolatedAsyncioTestCase):
             [(r, i["identifier"]) for r, i in self.app.gardener._find_candidates(limit=1, ignore_idle_window=True)],
             [(repo_z, "KIAN-237")],
         )
-        # Within a repo, auto-fixable 1-point bug beats 1-point feature, which beats 8-point urgent feature.
-        self.app.issue_snapshot[0]["issues"] = [big_high, tiny_med, tiny_bug]
+        # Within a repo, higher-priority 1-point Feature beats lower-priority 1-point Bug (both auto-dispatchable).
+        self.app.issue_snapshot[0]["issues"] = [big_high, tiny_med, tiny_low]
         self.assertEqual(
             [(r, i["identifier"]) for r, i in self.app.gardener._find_candidates(limit=1, ignore_idle_window=True)],
-            [(REPO, "KIAN-238")],
+            [(REPO, "KIAN-237")],
         )
         self.app.issue_snapshot[0]["issues"] = [big_high, tiny_med]
         self.assertEqual(
@@ -784,14 +784,15 @@ class IdleNudgeAndEmailTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.app.gardener.notify_autonomous_completion("KIAN-252", repo=REPO))
         self.assertEqual(len(self.linear.comments), 2)
 
-        # Daily email cap reached: non-autofixable issues are skipped, auto-fixable Bugs (<= 3) still qualify.
+        # Daily email cap reached: non-auto-dispatchable issues (sensitive or > 3 pts) are skipped;
+        # clear issues of any label (<= 3 pts) still qualify.
         self.app.gardener.save_settings({"dailyEmailLimit": 1, "maxOpenThreadsPerRepo": 5})
-        feature_only = self.linear.add_issue("KIAN-253", title="Feature idea", labels=("Feature",), estimate=1)
-        med_bug = self.linear.add_issue("KIAN-254", title="Medium bug", labels=("Bug",), estimate=3)
-        big_bug = self.linear.add_issue("KIAN-255", title="Big bug", labels=("Bug",), estimate=5)
-        self._set_snapshot([feature_only, big_bug])
+        sensitive_issue = self.linear.add_issue("KIAN-253", title="Rotate billing API key", labels=("Feature",), estimate=1)
+        clear_feature = self.linear.add_issue("KIAN-254", title="Rename training mode", labels=("Improvement",), estimate=3)
+        big_issue = self.linear.add_issue("KIAN-255", title="Big rewrite", labels=("Bug",), estimate=5)
+        self._set_snapshot([sensitive_issue, big_issue])
         self.assertEqual(self.app.gardener._find_candidates(limit=2, ignore_idle_window=True), [])
-        self._set_snapshot([feature_only, big_bug, med_bug])
+        self._set_snapshot([sensitive_issue, big_issue, clear_feature])
         self.assertEqual(
             [iss["identifier"] for _, iss in self.app.gardener._find_candidates(limit=2, ignore_idle_window=True)],
             ["KIAN-254"],
@@ -1104,6 +1105,20 @@ class IdleNudgeAndEmailTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("symphony.preview_action", seen_prompts[0])
         self.assertEqual(self.runner.task("KIAN-600")["phase"], "preview_queued")
         self.assertNotIn(AWAITING_REPLY_LABEL, [n["name"] for n in self.linear.issues["KIAN-600"]["labels"]["nodes"]])
+
+        # 4) Auto-dispatched Preview issue (in triage_nudges, NO prior email thread) opens a new thread when preview is ready.
+        auto_prev = self.linear.add_issue("KIAN-601", title="Auto UI tweak", state_name="In Progress", state_type="started", labels=("Preview",))
+        self.app.gardener._record_nudge("KIAN-601", REPO, auto_prev["updatedAt"])
+        artifacts2 = self.runner.artifacts("KIAN-601")
+        artifacts2.mkdir(parents=True, exist_ok=True)
+        (artifacts2 / VIDEO_NAME).write_bytes(video_bytes)
+        with patch("symphony.gardener._extract_preview_frames", return_value=fake_frames):
+            self.assertTrue(await self.app.gardener.notify_preview_ready("KIAN-601", repo=REPO, revision="rev-prev-2"))
+        new_mail = self.app.gardener.mail.sent[-1]
+        self.assertIn("[Fixture · KIAN-601] Preview ready", new_mail["subject"])
+        self.assertEqual(
+            self.runner.rows("SELECT active FROM email_threads WHERE issue='KIAN-601'")[0]["active"], 1,
+        )
 
 
 if __name__ == "__main__":

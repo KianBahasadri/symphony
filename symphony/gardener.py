@@ -100,16 +100,6 @@ def _bounded_int(raw, default, minimum, maximum):
     return max(minimum, min(maximum, value))
 
 
-def _is_bug_issue(issue):
-    labels = issue.get("labels") or []
-    if isinstance(labels, dict):
-        labels = labels.get("nodes") or []
-    return any(
-        isinstance(item, dict) and str(item.get("name") or "").strip().lower() == "bug"
-        for item in labels
-    )
-
-
 def _is_sensitive_issue(issue):
     blob = f"{issue.get('title') or ''}\n{issue.get('description') or ''}"
     return bool(SENSITIVE_RE.search(blob))
@@ -119,7 +109,6 @@ def _can_autofix_issue(issue, *, allow_autofix):
     est = issue.get("estimate")
     return (
         allow_autofix
-        and _is_bug_issue(issue)
         and (est is None or est <= GARDENER_MAX_AUTOFIX_ESTIMATE)
         and not _is_sensitive_issue(issue)
     )
@@ -691,14 +680,14 @@ def build_idle_nudge_prompt(issue, repo, *, age_days, stale_days, allow_autofix,
 {redact((issue.get('description') or '').strip() or '(empty)')}
 
 How to handle it:
-1. Obvious, well-scoped bug ({'eligible for auto-dispatch' if can_autofix else 'NOT eligible for auto-dispatch on this issue'}): save a crisp `## Proposed Plan` with `symphony.set_plan` and move it to `Todo` with `symphony.set_issue_state` so Tier 1 fixes it. Never auto-dispatch billing, credentials, security, or ambiguous work.
-2. Well-declared except for ONE single question ({'Email ready' if mail_ready else 'Email not configured'}): call `symphony.send_email` with `repo="{repo}"`, `issue_id="{issue.get('identifier')}"`, subject starting with `[{project_name} · {issue.get('identifier')}]`. Write in plain everyday English (assume Kian does NOT know the code—no file paths, env vars, CLI flags, model IDs, or backticks). Format:
+1. Clear, well-scoped issue ({'eligible for auto-dispatch' if can_autofix else 'NOT eligible for auto-dispatch on this issue'}): Kian already created this Linear issue because he wants it built—just make sensible defaults yourself and ship it! NEVER email Kian to bikeshed minor naming, copy, or trivial defaults, and NEVER email just to ask "Reply 'go' to start". Save a crisp `## Proposed Plan` with `symphony.set_plan` (pass `preview=True` for visual/UI work so Symphony emails him the walkthrough before merging) and move it directly to `Todo` with `symphony.set_issue_state` so a worker executes it. Never auto-dispatch billing, credentials, security, destructive/irreversible changes, or genuinely ambiguous work.
+2. Genuinely blocked on ONE high-impact product, cost, security, or UX decision ({'Email ready' if mail_ready else 'Email not configured'}): ONLY email if picking the wrong option would waste substantial work or break Kian's expectations—never invent nitpick questions. Call `symphony.send_email` with `repo="{repo}"`, `issue_id="{issue.get('identifier')}"`, subject starting with `[{project_name} · {issue.get('identifier')}]`. Write in plain everyday English (assume Kian does NOT know the code—no file paths, env vars, CLI flags, model IDs, or backticks). Format:
    - Top section: keep it short and scannable—what matters, one simple question with numbered options, a brief recommendation, and how to reply. If this is visual/UI work (or already has the `Preview` label) and should run as a Preview task, mention that clearly right at the top (e.g. "Preview task — I'll email you walkthrough screenshots and video to approve before merging.") so Kian knows upfront and can opt out if he wants.
    - Below a `---` divider, a `Context` section with: Project ({project_name}), Issue ({issue.get('identifier')} — title), Link ({issue.get('url') or ''}), and a brief plain-English explanation of what the app/issue is trying to do and the background Kian needs to answer.
-3. Underspecified / vague ({'eligible to email a plan' if can_plan_email else f'too young ({age_days:.1f}d < {stale_days}d) or Email not configured'}): inspect the repo, decide the right approach, and call `symphony.send_email` with `repo="{repo}"`, `issue_id="{issue.get('identifier')}"`, subject starting with `[{project_name} · {issue.get('identifier')}]`. Write in plain everyday English (no file paths or code jargon). Format:
-   - Top section: keep it short and scannable—if this is visual/UI work (or already has the `Preview` label) and should run as a Preview task, state that right at the top ("Preview task — I'll email you a walkthrough video and screenshots to approve before anything merges."), then a few plain-English bullets describing what will change for Kian, ending with "Reply 'go' to start, or let me know what to change." (or "Reply 'go' to start with preview, 'go, no preview' to merge directly, or let me know what to change.").
-   - Below a `---` divider, a `Context` section with: Project ({project_name}), Issue ({issue.get('identifier')} — title), Link ({issue.get('url') or ''}), and a brief plain-English explanation of what the app/issue is about and why this plan makes sense.
-4. Otherwise (blocked on humans/hardware/secrets, or vague and younger than {stale_days} days): leave it in Backlog and briefly note why in chat."""
+3. Genuinely underspecified / vague (missing what Kian actually wants, {'eligible to email a plan' if can_plan_email else f'too young ({age_days:.1f}d < {stale_days}d) or Email not configured'}): ONLY use this when the issue truly lacks enough intent to build—never for clear tickets. Inspect the repo, propose concrete direction, and call `symphony.send_email` with `repo="{repo}"`, `issue_id="{issue.get('identifier')}"`, subject starting with `[{project_name} · {issue.get('identifier')}]`. Write in plain everyday English (no file paths or code jargon). Format:
+   - Top section: keep it short and scannable—if visual/UI work, state right at the top that it's a Preview task ("Preview task — I'll email you a walkthrough video and screenshots to approve before anything merges."), then briefly explain the proposed direction and ask what Kian wants adjusted or confirmed.
+   - Below a `---` divider, a `Context` section with: Project ({project_name}), Issue ({issue.get('identifier')} — title), Link ({issue.get('url') or ''}), and a brief plain-English explanation of what the app/issue is about and why this direction makes sense.
+4. Otherwise (blocked on humans/hardware/secrets, or genuinely vague and younger than {stale_days} days): leave it in Backlog and briefly note why in chat."""
 
 
 class BacklogGardener:
@@ -1192,22 +1181,26 @@ class BacklogGardener:
         return {"status": "ok", "processed": processed}
 
     async def notify_preview_ready(self, issue_id, *, repo="", revision=""):
-        """Email walkthrough screenshots and video on the existing thread when a Preview task is ready for approval."""
+        """Email walkthrough screenshots and video when a triaged or emailed Preview task is ready for approval."""
         if not self.mail.configured():
             return False
         email_rows = self.runner.rows(
             "SELECT thread_id, repo, subject, rfc_message_id FROM email_threads WHERE issue=? ORDER BY updated DESC LIMIT 1",
             (issue_id,),
         )
-        if not email_rows:
+        nudge_rows = [] if email_rows else self.runner.rows(
+            "SELECT repo FROM triage_nudges WHERE issue=? LIMIT 1", (issue_id,),
+        )
+        if not email_rows and not nudge_rows:
             return False
-        thread = email_rows[0]
-        target_repo = repo or thread["repo"]
+        thread = email_rows[0] if email_rows else None
+        target_repo = repo or (thread["repo"] if thread else nudge_rows[0]["repo"])
         try:
             async with asyncio.timeout(45):
                 live = await self.linear.issue(issue_id)
                 title = (live or {}).get("title") or issue_id
                 url = (live or {}).get("url") or ""
+                project_name = str(((live or {}).get("project") or {}).get("name") or "").strip() or (target_repo.split("/")[-1] if target_repo else "Symphony")
                 video_path = self.runner.artifacts(issue_id) / VIDEO_NAME
                 attachments = []
                 if video_path.is_file() and not video_path.is_symlink():
@@ -1216,9 +1209,16 @@ class BacklogGardener:
                     video_bytes = await asyncio.to_thread(video_path.read_bytes)
                     if video_bytes and len(video_bytes) <= VIDEO_LIMIT:
                         attachments.append((f"{issue_id}-preview.webm", "video/webm", video_bytes))
-                subject = thread["subject"] or f"[{issue_id}] Preview ready"
-                if not subject.lower().startswith("re:"):
-                    subject = f"Re: {subject}"
+                if thread:
+                    subject = thread["subject"] or f"[{project_name} · {issue_id}] Preview ready"
+                    if not subject.lower().startswith("re:"):
+                        subject = f"Re: {subject}"
+                    send_thread_id = thread["thread_id"]
+                    send_in_reply_to = thread["rfc_message_id"]
+                else:
+                    subject = f"[{project_name} · {issue_id}] Preview ready: {title}"[:200]
+                    send_thread_id = ""
+                    send_in_reply_to = ""
                 has_frames = any(ctype == "image/png" for _, ctype, _ in attachments)
                 has_video = any(ctype == "video/webm" for _, ctype, _ in attachments)
                 media_desc = (
@@ -1242,15 +1242,25 @@ class BacklogGardener:
                 sent = await self.mail.send(
                     subject,
                     "\n".join(lines),
-                    thread_id=thread["thread_id"],
-                    in_reply_to=thread["rfc_message_id"],
+                    thread_id=send_thread_id,
+                    in_reply_to=send_in_reply_to,
                     attachments=attachments,
                 )
                 now = time.time()
                 with self.runner.db:
                     self.runner.db.execute(
-                        "UPDATE email_threads SET last_message_id=?, rfc_message_id=?, active=1, updated=? WHERE thread_id=?",
-                        (sent["id"], sent["rfcMessageId"], now, thread["thread_id"]),
+                        """INSERT INTO email_threads (
+                               thread_id, repo, issue, subject, last_message_id, rfc_message_id, active, sent_at, updated
+                           ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+                           ON CONFLICT(thread_id) DO UPDATE SET
+                               last_message_id=excluded.last_message_id,
+                               rfc_message_id=excluded.rfc_message_id,
+                               active=1,
+                               updated=excluded.updated""",
+                        (
+                            sent["threadId"], target_repo, issue_id, subject[:300],
+                            sent["id"], sent["rfcMessageId"], now, now,
+                        ),
                     )
                 await self._sync_awaiting_label(issue_id, True, live=live)
             if target_repo:
