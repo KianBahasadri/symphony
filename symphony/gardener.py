@@ -36,7 +36,7 @@ REPLY_IMAGE_BYTES = 5 * 1024 * 1024
 REPLY_IMAGES_BYTES = 10 * 1024 * 1024
 
 GARDENER_QUOTA_RESERVE = 30
-GARDENER_MAX_AUTOFIX_ESTIMATE = 2
+GARDENER_MAX_AUTOFIX_ESTIMATE = 3
 AWAITING_REPLY_LABEL = "Awaiting Reply"
 AWAITING_REPLY_COLOR = "#F2994A"
 AWAITING_REPLY_DESCRIPTION = "Symphony emailed a question or plan and is waiting for your reply."
@@ -760,6 +760,7 @@ class BacklogGardener:
         identifier = cached_issue["identifier"]
         self._set_active_issue(identifier, True)
         marked_busy = False
+        recorded_nudge = False
         try:
             live = await self.linear.issue(identifier)
             if _is_paused_project(live.get("project")):
@@ -777,6 +778,7 @@ class BacklogGardener:
             age_days = max(0.0, (time.time() - ref_ts) / 86400.0)
             eligible_after = (ref_ts + cfg["staleDays"] * 86400.0) if age_days < cfg["staleDays"] else 0.0
             self._record_nudge(identifier, repo, live.get("updatedAt") or "", eligible_after=eligible_after)
+            recorded_nudge = True
 
             gmail_ready = self.gmail.configured() and self._emails_sent_today() < cfg["dailyEmailLimit"]
             self.app.busy_repos.add(repo)
@@ -795,6 +797,9 @@ class BacklogGardener:
             return {"status": "nudged", "issue": identifier, "repo": repo}
         except (OSError, RuntimeError, TimeoutError, ValueError) as error:
             self.last_error = redact(str(error))[:400]
+            if recorded_nudge:
+                with self.runner.db:
+                    self.runner.db.execute("DELETE FROM triage_nudges WHERE issue=?", (identifier,))
             if marked_busy:
                 self.runner.chat("system", f"Idle Backlog check for {identifier} failed: {self.last_error}", repo=repo)
             return {"status": "error", "issue": identifier, "error": self.last_error}

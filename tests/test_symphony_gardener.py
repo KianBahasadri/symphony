@@ -742,17 +742,24 @@ class IdleNudgeAndEmailTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.app.gardener.notify_autonomous_completion("KIAN-252", repo=REPO))
         self.assertEqual(len(self.linear.comments), 2)
 
-        # Daily email cap reached: non-autofixable issues are skipped, auto-fixable small Bugs still qualify.
+        # Daily email cap reached: non-autofixable issues are skipped, auto-fixable Bugs (<= 3) still qualify.
         self.app.gardener.save_settings({"dailyEmailLimit": 1, "maxOpenThreadsPerRepo": 5})
         feature_only = self.linear.add_issue("KIAN-253", title="Feature idea", labels=("Feature",), estimate=1)
-        small_bug = self.linear.add_issue("KIAN-254", title="Small bug", labels=("Bug",), estimate=1)
-        self._set_snapshot([feature_only])
+        med_bug = self.linear.add_issue("KIAN-254", title="Medium bug", labels=("Bug",), estimate=3)
+        big_bug = self.linear.add_issue("KIAN-255", title="Big bug", labels=("Bug",), estimate=5)
+        self._set_snapshot([feature_only, big_bug])
         self.assertEqual(self.app.gardener._find_candidates(limit=2, ignore_idle_window=True), [])
-        self._set_snapshot([feature_only, small_bug])
+        self._set_snapshot([feature_only, big_bug, med_bug])
         self.assertEqual(
             [iss["identifier"] for _, iss in self.app.gardener._find_candidates(limit=2, ignore_idle_window=True)],
             ["KIAN-254"],
         )
+
+        # Failed nudge rolls back triage_nudges so the issue retries on the next poll.
+        with patch.object(self.app, "respond", AsyncMock(side_effect=RuntimeError("conversation not found"))):
+            err_res = await self.app.gardener.run_triage_once(manual=True)
+        self.assertEqual(err_res["status"], "error")
+        self.assertEqual(self.runner.rows("SELECT * FROM triage_nudges WHERE issue='KIAN-254'"), [])
 
     async def test_activity_limit_overflow_does_not_crash_and_gardener_loop_recovers(self):
         from symphony.antigravity import ACTIVITY_ITEM_LIMIT

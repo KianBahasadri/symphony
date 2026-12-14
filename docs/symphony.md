@@ -352,7 +352,7 @@ coordinator turn:
   ready, and deduplicating per `(issue, updatedAt)` in SQLite `triage_nudges` with automatic
   re-nudge once an under-`staleDays` issue ages past `staleDays`). The coordinator handles it with its normal tools (`set_plan`,
   `set_issue_state`, `send_email`, and Linear MCP):
-  - Clear, small `Bug`-labeled issues (estimate `<= 2`, non-sensitive) can be planned and
+  - Clear, small-to-medium `Bug`-labeled issues (estimate `<= 3`, non-sensitive) can be planned and
     moved directly to `Todo` for Tier 1. When the daily email limit is reached (or Gmail is
     unconfigured), Idle Backlog Triage skips non-autofixable issues instead of burning
     coordinator turns on issues it cannot email about. Whenever any idle-triaged issue
