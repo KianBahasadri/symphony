@@ -461,11 +461,11 @@ def build_idle_nudge_prompt(issue, repo, *, age_days, stale_days, allow_autofix,
 How to handle it:
 1. Obvious, well-scoped bug ({'eligible for auto-dispatch' if can_autofix else 'NOT eligible for auto-dispatch on this issue'}): save a crisp `## Proposed Plan` with `symphony.set_plan` and move it to `Todo` with `symphony.set_issue_state` so Tier 1 fixes it. Never auto-dispatch billing, credentials, security, or ambiguous work.
 2. Well-declared except for ONE single question ({'Gmail ready' if gmail_ready else 'Gmail not configured'}): call `symphony.send_email` with `repo="{repo}"`, `issue_id="{issue.get('identifier')}"`, subject starting with `[{project_name} · {issue.get('identifier')}]`. Write in plain everyday English (assume Kian does NOT know the code—no file paths, env vars, CLI flags, model IDs, or backticks). Format:
-   - Top section (under ~75 words): 1-2 short sentences on what matters, 1 simple question with numbered options, and a 1-line recommendation + reply prompt.
-   - Below a `---` divider, a `Context` section with: Project ({project_name}), Issue ({issue.get('identifier')} — title), Link ({issue.get('url') or ''}), and 2-4 plain-English sentences explaining what the app/issue is trying to do and the background Kian needs to answer.
+   - Top section: keep it short and scannable—what matters, one simple question with numbered options, a brief recommendation, and how to reply.
+   - Below a `---` divider, a `Context` section with: Project ({project_name}), Issue ({issue.get('identifier')} — title), Link ({issue.get('url') or ''}), and a brief plain-English explanation of what the app/issue is trying to do and the background Kian needs to answer.
 3. Underspecified / vague ({'eligible to email a plan' if can_plan_email else f'too young ({age_days:.1f}d < {stale_days}d) or Gmail not configured'}): inspect the repo, decide the right approach, and call `symphony.send_email` with `repo="{repo}"`, `issue_id="{issue.get('identifier')}"`, subject starting with `[{project_name} · {issue.get('identifier')}]`. Write in plain everyday English (no file paths or code jargon). Format:
-   - Top section (under ~100 words): 3-4 short bullets describing what will change for Kian, ending with "Reply 'go' to start, or let me know what to change."
-   - Below a `---` divider, a `Context` section with: Project ({project_name}), Issue ({issue.get('identifier')} — title), Link ({issue.get('url') or ''}), and 2-4 plain-English sentences explaining what the app/issue is about and why this plan makes sense.
+   - Top section: keep it short and scannable—a few plain-English bullets describing what will change for Kian, ending with "Reply 'go' to start, or let me know what to change."
+   - Below a `---` divider, a `Context` section with: Project ({project_name}), Issue ({issue.get('identifier')} — title), Link ({issue.get('url') or ''}), and a brief plain-English explanation of what the app/issue is about and why this plan makes sense.
 4. Otherwise (blocked on humans/hardware/secrets, or vague and younger than {stale_days} days): leave it in Backlog and briefly note why in chat."""
 
 
@@ -907,12 +907,13 @@ class BacklogGardener:
                         f"[Gmail Reply Received] Kian replied to your email thread `{thread_id}`"
                         + (f" regarding Linear issue `{issue_id}`" if issue_id else "")
                         + f" (Subject: {row['subject']}):\n\n{prompt_body}\n\n"
-                        "Handle Kian's reply using your normal Symphony tools: "
+                        "Handle Kian's reply naturally using your normal Symphony tools: "
                         "if he approved or answered your question, save the finalized technical plan with `symphony.set_plan`, "
-                        "move the issue to `Todo` with `symphony.set_issue_state`, and send a 1-2 sentence plain-English confirmation "
+                        "move the issue to `Todo` with `symphony.set_issue_state`, and send a brief plain-English confirmation "
                         f"with `symphony.send_email(repo={repo!r}, thread_id={thread_id!r}, expect_reply=False, ...)`. "
-                        "If he asked for changes or a follow-up, reply concisely in plain English (under ~75 words, no code jargon) on the same thread with `expect_reply=True`. "
-                        "If he declined, leave it in Backlog (or cancel if asked) and confirm in 1 sentence with `expect_reply=False`."
+                        "If he asked questions, wants more information, or wants changes, reply naturally in plain English on the same thread with `expect_reply=True`—"
+                        "go with the flow of the conversation, staying brief when a quick answer fits and giving concrete, useful details (tradeoffs, manual setup involved, caveats, pros/cons) whenever he asks for more info instead of just rewording earlier options. "
+                        "If he declined, leave it in Backlog (or cancel if asked) and send a brief confirmation with `expect_reply=False`."
                     )
                     await self.app.respond(repo, prompt, (issue_id,) if issue_id else (), attachments=attachments)
                     processed += 1
