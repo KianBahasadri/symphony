@@ -507,6 +507,7 @@ class Runner:
         self.linear = linear
         self.escalator = escalator
         self.on_issue_done = None
+        self.on_preview_ready = None
         self.coordinator_secret_names = set()
         shared_agents()
         directory.mkdir(parents=True, exist_ok=True)
@@ -2063,6 +2064,8 @@ class Runner:
                     pid=None, detail=None, preview_feedback=None, supersede=True)
         prune_videos(self.directory)
         self.request_issue_refresh()
+        if callable(self.on_preview_ready):
+            self.job(self.on_preview_ready(issue, repo=row["repo"], revision=revision))
 
     async def publish_approved_preview(self, issue):
         row = self.task(issue)

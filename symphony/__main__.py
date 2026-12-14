@@ -357,6 +357,7 @@ class Symphony:
         self.active_intakes = 0
         self.gardener = BacklogGardener(self)
         self.runner.on_issue_done = self.gardener.notify_autonomous_completion
+        self.runner.on_preview_ready = self.gardener.notify_preview_ready
 
     async def refresh_projects(self):
         async with self.projects_lock:
@@ -794,7 +795,7 @@ class Symphony:
         if name == "send_email":
             return await self.gardener.send_email_tool(args)
         keys = set(TOOL_SPECS[name][1])
-        required = keys - {"batch_issues", "dispatch_target", "preview", "tier", "direction"}
+        required = keys - {"batch_issues", "dispatch_target", "preview", "tier", "direction", "feedback"}
         if (not isinstance(args, dict) or not required <= set(args) <= keys
                 or any(not isinstance(value, str) for key, value in args.items() if key not in {"batch_issues", "preview"})):
             raise ValueError("Invalid tool arguments.")
@@ -804,7 +805,10 @@ class Symphony:
         if name == "list_repos":
             return project_list(await self.refresh_projects())
         if name == "set_issue_state":
-            return await self.set_issue_state(issue_id, args["state"])
+            preview = args.get("preview")
+            if preview is not None and not isinstance(preview, bool):
+                raise ValueError("preview must be a boolean.")
+            return await self.set_issue_state(issue_id, args["state"], preview=preview)
         if name == "set_plan":
             return await self._set_plan(issue_id, args)
         if name == "worker_status":
@@ -819,6 +823,14 @@ class Symphony:
             if preview is None:
                 raise BusyError("This task has no preview ready for feedback.")
             return self.runner.preview_action(task_id, preview["revision"], "feedback", args["feedback"])
+        if name == "preview_action":
+            task_id = args["task_id"].strip().upper()
+            if not TASK_ID_RE.fullmatch(task_id):
+                raise ValueError("Enter a valid task ID.")
+            preview = self.preview_details(task_id)
+            if preview is None:
+                raise BusyError("This task has no preview ready for review.")
+            return self.runner.preview_action(task_id, preview["revision"], args["action"], args.get("feedback"))
         if name in {"list_repo_buttons", "set_repo_button", "delete_repo_button", "render_diagram"}:
             target_repo = args["repo"].strip().lower()
             if target_repo not in await self.refresh_projects():
@@ -965,14 +977,32 @@ class Symphony:
         self.runner.chat("system", f"Moved {issue_id} to Todo for automatic Tier 1 dispatch.", repo=repo)
         return {"approved": issue_id, "repo": repo}
 
-    async def _apply_issue_state(self, issue_id, *, state_id=None, state_name=None):
+    async def _apply_issue_state(self, issue_id, *, state_id=None, state_name=None, preview=None):
         for row in self.runner.rows("SELECT phase FROM tasks WHERE issue=?", (issue_id,)):
             if row["phase"] in ACTIVE_PHASES:
                 raise BusyError(f"Cannot change status of {issue_id} while a worker is {row['phase']}.")
         issue, repo = await self.live_issue(issue_id)
         if state_id is None:
             team = await self.linear.team_context(issue["team"]["id"])
-            state_id = resolve_team_state(team, state_name)["id"]
+            resolved = resolve_team_state(team, state_name)
+            state_id = resolved["id"]
+            resolved_name = resolved.get("name") or state_name or ""
+        else:
+            resolved_name = state_name or ""
+        effective_preview = preview
+        if effective_preview is None and resolved_name.strip().lower() == "todo":
+            saved_raw = self.runner.setting("plan_options:" + issue_id)
+            if saved_raw:
+                with suppress(ValueError, TypeError):
+                    if json.loads(saved_raw).get("preview") is True:
+                        effective_preview = True
+        if effective_preview is not None:
+            await self.linear.set_label(
+                issue_id, "Preview", bool(effective_preview),
+                color="#8B5CF6",
+                description="Require a Symphony walkthrough and approval before merging this issue.",
+                issue=issue,
+            )
         updated = await self.linear.set_issue_state(issue_id, state_id)
         self.request_issue_refresh()
         return {
@@ -993,11 +1023,11 @@ class Symphony:
             raise ValueError("Expected an issue identifier and target stateId.")
         return await self._apply_issue_state(body["issue"], state_id=body["stateId"].strip())
 
-    async def set_issue_state(self, issue_id, state_name):
+    async def set_issue_state(self, issue_id, state_name, *, preview=None):
         state_name = state_name.strip()
         if not state_name:
             raise ValueError("state must be a nonempty Linear workflow state name.")
-        return await self._apply_issue_state(issue_id, state_name=state_name)
+        return await self._apply_issue_state(issue_id, state_name=state_name, preview=preview)
 
     def resolve_repo(self, project=None, repo=""):
         if repo and repo in self.repos:

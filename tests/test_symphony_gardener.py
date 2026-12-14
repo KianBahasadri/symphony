@@ -148,13 +148,14 @@ class FakeMail:
         self._configured = False
         return self.status()
 
-    async def send(self, subject, body_text, *, thread_id="", in_reply_to="", references=""):
+    async def send(self, subject, body_text, *, thread_id="", in_reply_to="", references="", attachments=()):
         idx = len(self.sent) + 1
         tid = thread_id or f"<symphony-{idx}@klever.lol>"
         msg_id = f"<symphony-{idx}@klever.lol>"
         entry = {
             "id": msg_id, "threadId": tid, "rfcMessageId": msg_id, "to": "kian@example.test",
             "subject": subject, "body": body_text, "inReplyTo": in_reply_to,
+            "attachments": list(attachments),
         }
         self.sent.append(entry)
         return entry
@@ -999,6 +1000,110 @@ class IdleNudgeAndEmailTests(unittest.IsolatedAsyncioTestCase):
         chat_row = self.runner.rows("SELECT text, attachments FROM chat WHERE repo=? ORDER BY id DESC LIMIT 1", (REPO,))[0]
         self.assertIn("attached 2 images", chat_row["text"])
         self.assertEqual(json.loads(chat_row["attachments"]), attachments)
+
+    async def test_preview_email_sends_walkthrough_attachments_and_approves_via_reply(self):
+        from symphony.preview import VIDEO_NAME
+
+        # 1) MailClient._send_sync uploads outbound attachments via JMAP /jmap/upload.
+        client_path = self.root / "upload-mail.json"
+        client = MailClient(client_path, base_url="http://stalwart.test:8080")
+        uploads = []
+        created_emails = []
+
+        def fake_http_json(path, email, password, payload=None):
+            if path == "/jmap/session":
+                return {"primaryAccounts": {"urn:ietf:params:jmap:mail": "acct-d", "urn:ietf:params:jmap:submission": "acct-d"}}
+            responses = []
+            for method, args, call_id in payload["methodCalls"]:
+                if method == "Mailbox/get":
+                    responses.append(["Mailbox/get", {"list": [
+                        {"id": "mb-inbox", "role": "inbox"},
+                        {"id": "mb-drafts", "role": "drafts"},
+                        {"id": "mb-sent", "role": "sent"},
+                    ]}, call_id])
+                elif method == "Identity/get":
+                    responses.append(["Identity/get", {"list": [{"id": "id-b", "email": email}]}, call_id])
+                elif method == "Email/set":
+                    for key, obj in (args.get("create") or {}).items():
+                        created_emails.append(obj)
+                    responses.append(["Email/set", {"created": {"draft1": {"id": "em-1"}}}, call_id])
+                elif method == "EmailSubmission/set":
+                    responses.append(["EmailSubmission/set", {"created": {"sub1": {"id": "sub-1"}}}, call_id])
+            return {"methodResponses": responses}
+
+        def fake_http_upload(account_id, data, content_type, email, password):
+            uploads.append((account_id, content_type, len(data)))
+            return f"blob-{len(uploads)}"
+
+        with patch.object(client, "_http_json", side_effect=fake_http_json), \
+             patch.object(client, "_http_upload", side_effect=fake_http_upload):
+            await client.save_credentials("symphony@klever.lol", "pw-12345678", "kian@example.test")
+            await client.send(
+                "Re: Preview", "Check this out",
+                attachments=[("preview-1.png", "image/png", b"\x89PNG\r\n\x1a\n1234"), ("KIAN-600-preview.webm", "video/webm", b"webmdata")],
+            )
+        self.assertEqual(uploads, [("acct-d", "image/png", 12), ("acct-d", "video/webm", 8)])
+        self.assertEqual(
+            [(a["blobId"], a["name"], a["type"]) for a in created_emails[0]["attachments"]],
+            [("blob-1", "preview-1.png", "image/png"), ("blob-2", "KIAN-600-preview.webm", "video/webm")],
+        )
+
+        # 2) notify_preview_ready emails PNG frames + WebM video on the existing thread and re-opens active=1.
+        self.linear.add_issue("KIAN-600", title="Sidebar polish", state_name="In Progress", state_type="started", labels=("Preview",))
+        await self.app.tool("send_email", {
+            "repo": REPO, "issue_id": "KIAN-600", "subject": "[Fixture · KIAN-600] Ready to build?",
+            "body": "Preview task — reply go.", "expect_reply": False,
+        })
+        tid = self.app.gardener.mail.sent[-1]["threadId"]
+        artifacts = self.runner.artifacts("KIAN-600")
+        artifacts.mkdir(parents=True, exist_ok=True)
+        video_bytes = b"\x1a\x45\xdf\xa3" + b"\x00" * 64
+        (artifacts / VIDEO_NAME).write_bytes(video_bytes)
+        with self.runner.db:
+            self.runner.db.execute(
+                """INSERT INTO tasks(issue, project, repo, title, plan, phase, priority, estimate, preview, preview_revision, updated)
+                   VALUES (?, ?, ?, ?, ?, 'preview', 2, 1, 1, 'rev-prev-1', ?)""",
+                ("KIAN-600", "project", REPO, "Sidebar polish", "Plan", time.time()),
+            )
+
+        fake_frames = [("preview-1.png", "image/png", b"\x89PNG\r\n\x1a\nframe1")]
+        with patch("symphony.gardener._extract_preview_frames", return_value=fake_frames):
+            ok = await self.app.gardener.notify_preview_ready("KIAN-600", repo=REPO, revision="rev-prev-1")
+        self.assertTrue(ok)
+        preview_mail = self.app.gardener.mail.sent[-1]
+        self.assertEqual(preview_mail["subject"], "Re: [Fixture · KIAN-600] Ready to build?")
+        self.assertIn("approve", preview_mail["body"])
+        self.assertEqual([(n, t) for n, t, _ in preview_mail["attachments"]], [("preview-1.png", "image/png"), ("KIAN-600-preview.webm", "video/webm")])
+        self.assertIn(AWAITING_REPLY_LABEL, [n["name"] for n in self.linear.issues["KIAN-600"]["labels"]["nodes"]])
+        row = self.runner.rows("SELECT active FROM email_threads WHERE thread_id=?", (tid,))[0]
+        self.assertEqual(row["active"], 1)
+
+        # 3) While in phase='preview' (Linear state In Progress), poll_replies_once stays active and routes Kian's approval.
+        res_wait = await self.app.gardener.poll_replies_once(manual=True)
+        self.assertEqual(res_wait, {"status": "ok", "processed": 0})
+        self.assertEqual(self.runner.rows("SELECT active FROM email_threads WHERE thread_id=?", (tid,))[0]["active"], 1)
+
+        self.app.gardener.mail.replies[tid] = {
+            "messageId": "<kian-approve-600@mail.gmail.com>",
+            "rfcMessageId": "<kian-approve-600@mail.gmail.com>",
+            "subject": preview_mail["subject"],
+            "from": "kian@example.test",
+            "body": "approve",
+        }
+        seen_prompts = []
+
+        async def handle_preview_reply(repo, prompt, issues=(), attachments=()):
+            seen_prompts.append(prompt)
+            out = await self.app.tool("preview_action", {"task_id": "KIAN-600", "action": "approve"})
+            self.assertEqual(out["phase"], "preview_queued")
+            return "completed"
+
+        with patch.object(self.app, "respond", side_effect=handle_preview_reply):
+            res_done = await self.app.gardener.poll_replies_once(manual=True)
+        self.assertEqual(res_done, {"status": "ok", "processed": 1})
+        self.assertIn("symphony.preview_action", seen_prompts[0])
+        self.assertEqual(self.runner.task("KIAN-600")["phase"], "preview_queued")
+        self.assertNotIn(AWAITING_REPLY_LABEL, [n["name"] for n in self.linear.issues["KIAN-600"]["labels"]["nodes"]])
 
 
 if __name__ == "__main__":

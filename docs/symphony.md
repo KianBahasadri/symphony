@@ -379,7 +379,17 @@ coordinator turn:
     reply (`expect_reply=True`), Symphony tags the Linear issue with the `Awaiting Reply`
     label (auto-creating the team label if missing) and skips it for further idle nudges;
     it automatically removes `Awaiting Reply` once you reply, the thread closes with
-    `expect_reply=False`, or the issue moves out of `Backlog`.
+    `expect_reply=False`, or the issue moves out of `Backlog` (except while a Preview
+    walkthrough is waiting for review).
+  - **Preview walkthroughs over email:** Initial emails for visual/UI tasks state upfront
+    that the task will run as a **Preview** task (`set_issue_state` to `Todo` automatically
+    syncs Linear's `Preview` label from `set_plan(preview=True)` or an explicit `preview`
+    override). When a worker finishes recording a preview for an emailed issue
+    (`on_preview_ready`), Symphony extracts up to 3 PNG keyframe screenshots (via
+    Playwright's `ffmpeg`) and attaches them alongside the `.webm` walkthrough video on
+    that same email thread, re-marks `Awaiting Reply`, and lets you reply `"approve"`,
+    `"discard"`, or with change feedback—which the coordinator applies via
+    `symphony.preview_action`.
   - Authenticated replies (read from `symphony@klever.lol`'s INBOX over in-cluster JMAP on
     tracked `email_threads`, ignoring Symphony's `X-Symphony-Gardener: outbound` messages,
     strictly allowlisting the configured recipient address, and requiring Stalwart's topmost

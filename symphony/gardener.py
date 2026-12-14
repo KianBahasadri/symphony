@@ -7,9 +7,13 @@ from datetime import datetime, timezone
 import html
 import json
 import os
+from pathlib import Path
 import re
+import shutil
 from stat import S_ISREG
+import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import time
 import traceback
 from urllib.error import HTTPError, URLError
@@ -18,8 +22,9 @@ from urllib.request import Request, urlopen
 from uuid import uuid4
 
 from .execution import redact, register_secrets, write_private_text
+from .preview import VIDEO_LIMIT, VIDEO_NAME
 from .runner import open_blockers
-from .services import CLOSED_STATES, ISSUE_ID, has_label
+from .services import CLOSED_STATES, ISSUE_ID, has_label, has_preview_label
 
 
 MAIL_JMAP_BASE_URL = "http://stalwart.mail.svc.cluster.local:8080"
@@ -152,6 +157,44 @@ def strip_quoted_reply(body):
             continue
         lines.append(raw_line)
     return "\n".join(lines).strip()
+
+
+def _find_ffmpeg():
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    for root in (Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or "/opt/playwright-browsers"),):
+        if root.is_dir():
+            for candidate in sorted(root.glob("ffmpeg-*/ffmpeg-linux"), reverse=True):
+                if candidate.is_file() and os.access(candidate, os.X_OK):
+                    return str(candidate)
+    return ""
+
+
+def _extract_preview_frames(video_path, *, max_frames=3):
+    """Best-effort extract up to max_frames PNG keyframes from a preview WebM for inline email review."""
+    ffmpeg = _find_ffmpeg()
+    if not ffmpeg or not video_path.is_file():
+        return []
+    frames = []
+    try:
+        with TemporaryDirectory(prefix="symphony-preview-frames-") as tmp:
+            out_pattern = str(Path(tmp) / "preview-%02d.png")
+            subprocess.run(
+                [
+                    ffmpeg, "-v", "error", "-y", "-i", str(video_path),
+                    "-vf", "fps=1/2,scale='min(1280,iw)':-2",
+                    "-frames:v", str(max_frames), out_pattern,
+                ],
+                check=False, timeout=15, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            for idx, path in enumerate(sorted(Path(tmp).glob("preview-*.png"))[:max_frames], start=1):
+                raw = path.read_bytes()
+                if raw and len(raw) <= REPLY_IMAGE_BYTES:
+                    frames.append((f"preview-{idx}.png", "image/png", raw))
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return frames
 
 
 def _bare_msg_id(raw):
@@ -345,6 +388,30 @@ class MailClient:
         except (HTTPError, URLError, OSError, TimeoutError):
             return None
 
+    def _http_upload(self, account_id, data, content_type, email, password):
+        url = f"{self.base_url}/jmap/upload/{quote(account_id, safe='')}/"
+        req = Request(
+            url,
+            data=data,
+            headers={
+                "Authorization": self._auth_header(email, password),
+                "Content-Type": content_type,
+                "Accept": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urlopen(req, timeout=max(MAIL_NET_TIMEOUT, 30)) as resp:
+                payload = json.load(resp)
+        except HTTPError as error:
+            raise RuntimeError(f"Mail attachment upload HTTP {error.code}") from None
+        except (URLError, OSError, TimeoutError, ValueError) as error:
+            raise RuntimeError(f"Mail attachment upload failed: {redact(str(error))[:200]}") from None
+        blob_id = str((payload or {}).get("blobId") or "").strip()
+        if not blob_id:
+            raise RuntimeError("Mail server uploaded attachment without returning blobId.")
+        return blob_id
+
     def _jmap_call(self, email, password, method_calls, *, using=JMAP_USING_MAIL):
         data = self._http_json("/jmap/", email, password, {"using": list(using), "methodCalls": method_calls})
         responses = data.get("methodResponses") if isinstance(data, dict) else None
@@ -421,7 +488,7 @@ class MailClient:
             self.config_path.unlink()
         return self.status()
 
-    def _send_sync(self, subject, body_text, *, thread_id="", in_reply_to="", references=""):
+    def _send_sync(self, subject, body_text, *, thread_id="", in_reply_to="", references="", attachments=()):
         creds = self._credentials()
         ctx = self._resolve_context(creds["email"], creds["password"])
         sender_domain = creds["email"].rsplit("@", 1)[1]
@@ -437,6 +504,19 @@ class MailClient:
             "bodyValues": {"body": {"value": body_text, "isEncodingProblem": False, "isTruncated": False}},
             "textBody": [{"partId": "body", "type": "text/plain"}],
         }
+        uploaded = []
+        for filename, content_type, raw_bytes in attachments or ():
+            if not raw_bytes:
+                continue
+            blob_id = self._http_upload(ctx["account_id"], raw_bytes, content_type, creds["email"], creds["password"])
+            uploaded.append({
+                "blobId": blob_id,
+                "type": content_type,
+                "name": filename,
+                "disposition": "attachment",
+            })
+        if uploaded:
+            email_obj["attachments"] = uploaded
         if in_reply_to:
             in_reply_bare = _bare_msg_id(in_reply_to)
             email_obj["inReplyTo"] = [in_reply_bare]
@@ -486,10 +566,10 @@ class MailClient:
             "to": creds["recipient"],
         }
 
-    async def send(self, subject, body_text, *, thread_id="", in_reply_to="", references=""):
+    async def send(self, subject, body_text, *, thread_id="", in_reply_to="", references="", attachments=()):
         return await asyncio.to_thread(
             self._send_sync, subject, body_text,
-            thread_id=thread_id, in_reply_to=in_reply_to, references=references,
+            thread_id=thread_id, in_reply_to=in_reply_to, references=references, attachments=attachments,
         )
 
     def _find_reply_sync(self, thread_id, *, after_message_id=""):
@@ -613,10 +693,10 @@ def build_idle_nudge_prompt(issue, repo, *, age_days, stale_days, allow_autofix,
 How to handle it:
 1. Obvious, well-scoped bug ({'eligible for auto-dispatch' if can_autofix else 'NOT eligible for auto-dispatch on this issue'}): save a crisp `## Proposed Plan` with `symphony.set_plan` and move it to `Todo` with `symphony.set_issue_state` so Tier 1 fixes it. Never auto-dispatch billing, credentials, security, or ambiguous work.
 2. Well-declared except for ONE single question ({'Email ready' if mail_ready else 'Email not configured'}): call `symphony.send_email` with `repo="{repo}"`, `issue_id="{issue.get('identifier')}"`, subject starting with `[{project_name} · {issue.get('identifier')}]`. Write in plain everyday English (assume Kian does NOT know the code—no file paths, env vars, CLI flags, model IDs, or backticks). Format:
-   - Top section: keep it short and scannable—what matters, one simple question with numbered options, a brief recommendation, and how to reply.
+   - Top section: keep it short and scannable—what matters, one simple question with numbered options, a brief recommendation, and how to reply. If this is visual/UI work (or already has the `Preview` label) and should run as a Preview task, mention that clearly right at the top (e.g. "Preview task — I'll email you walkthrough screenshots and video to approve before merging.") so Kian knows upfront and can opt out if he wants.
    - Below a `---` divider, a `Context` section with: Project ({project_name}), Issue ({issue.get('identifier')} — title), Link ({issue.get('url') or ''}), and a brief plain-English explanation of what the app/issue is trying to do and the background Kian needs to answer.
 3. Underspecified / vague ({'eligible to email a plan' if can_plan_email else f'too young ({age_days:.1f}d < {stale_days}d) or Email not configured'}): inspect the repo, decide the right approach, and call `symphony.send_email` with `repo="{repo}"`, `issue_id="{issue.get('identifier')}"`, subject starting with `[{project_name} · {issue.get('identifier')}]`. Write in plain everyday English (no file paths or code jargon). Format:
-   - Top section: keep it short and scannable—a few plain-English bullets describing what will change for Kian, ending with "Reply 'go' to start, or let me know what to change."
+   - Top section: keep it short and scannable—if this is visual/UI work (or already has the `Preview` label) and should run as a Preview task, state that right at the top ("Preview task — I'll email you a walkthrough video and screenshots to approve before anything merges."), then a few plain-English bullets describing what will change for Kian, ending with "Reply 'go' to start, or let me know what to change." (or "Reply 'go' to start with preview, 'go, no preview' to merge directly, or let me know what to change.").
    - Below a `---` divider, a `Context` section with: Project ({project_name}), Issue ({issue.get('identifier')} — title), Link ({issue.get('url') or ''}), and a brief plain-English explanation of what the app/issue is about and why this plan makes sense.
 4. Otherwise (blocked on humans/hardware/secrets, or vague and younger than {stale_days} days): leave it in Backlog and briefly note why in chat."""
 
@@ -1023,13 +1103,20 @@ class BacklogGardener:
                     continue
                 marked_busy = False
                 live = None
+                in_preview = False
                 try:
                     if issue_id:
+                        preview_rows = self.runner.rows(
+                            "SELECT phase FROM tasks WHERE issue=?", (issue_id,),
+                        )
+                        in_preview = bool(preview_rows and preview_rows[0]["phase"] == "preview")
                         live = await self.linear.issue(issue_id)
                         if _is_paused_project(live.get("project")):
                             continue
                         live_state = live.get("state") or {}
-                        if live_state.get("type") in CLOSED_STATES or live_state.get("name") in {"Todo", "In Progress"}:
+                        if live_state.get("type") in CLOSED_STATES or (
+                            not in_preview and live_state.get("name") in {"Todo", "In Progress"}
+                        ):
                             with self.runner.db:
                                 self.runner.db.execute(
                                     "UPDATE email_threads SET active=0, updated=? WHERE thread_id=?",
@@ -1063,18 +1150,33 @@ class BacklogGardener:
                     chat_preview = reply_body[:500] if reply_body else f"(attached {len(attachments)} image{'s' if len(attachments) != 1 else ''})"
                     self.runner.chat("system", f"Email reply from Kian on {label}:\n> {chat_preview}", attachments, repo=repo)
                     prompt_body = redact(reply_body) if reply_body else "(no text — see attached image(s))"
-                    prompt = (
-                        f"[Email Reply Received] Kian replied to your email thread `{thread_id}`"
-                        + (f" regarding Linear issue `{issue_id}`" if issue_id else "")
-                        + f" (Subject: {row['subject']}):\n\n{prompt_body}\n\n"
-                        "Handle Kian's reply naturally using your normal Symphony tools: "
-                        "if he approved or answered your question, save the finalized technical plan with `symphony.set_plan`, "
-                        "move the issue to `Todo` with `symphony.set_issue_state`, and send a brief plain-English confirmation "
-                        f"with `symphony.send_email(repo={repo!r}, thread_id={thread_id!r}, expect_reply=False, ...)`. "
-                        "If he asked questions, wants more information, or wants changes, reply naturally in plain English on the same thread with `expect_reply=True`—"
-                        "go with the flow of the conversation, staying brief when a quick answer fits and giving concrete, useful details (tradeoffs, manual setup involved, caveats, pros/cons) whenever he asks for more info instead of just rewording earlier options. "
-                        "If he declined, leave it in Backlog (or cancel if asked) and send a brief confirmation with `expect_reply=False`."
-                    )
+                    if in_preview:
+                        prompt = (
+                            f"[Email Reply Received] Kian replied to your Preview walkthrough email on thread `{thread_id}`"
+                            + f" regarding Linear issue `{issue_id}` (Subject: {row['subject']}):\n\n{prompt_body}\n\n"
+                            f"Note: `{issue_id}` currently has a Preview walkthrough ready for review. "
+                            "Handle Kian's reply with `symphony.preview_action`: "
+                            f"if he approved it, call `symphony.preview_action(task_id={issue_id!r}, action='approve')` and send a 1-sentence confirmation "
+                            f"with `symphony.send_email(repo={repo!r}, thread_id={thread_id!r}, expect_reply=False, ...)`. "
+                            f"If he wants changes, call `symphony.preview_action(task_id={issue_id!r}, action='feedback', feedback=...)` with clear technical instructions and confirm in 1 sentence (`expect_reply=False`—Symphony will automatically email him the updated preview once recorded). "
+                            f"If he wants to cancel/discard the preview, call `symphony.preview_action(task_id={issue_id!r}, action='discard')` and confirm in 1 sentence (`expect_reply=False`). "
+                            "If he asked a question before deciding, answer naturally in plain English on the same thread with `expect_reply=True`."
+                        )
+                    else:
+                        prompt = (
+                            f"[Email Reply Received] Kian replied to your email thread `{thread_id}`"
+                            + (f" regarding Linear issue `{issue_id}`" if issue_id else "")
+                            + f" (Subject: {row['subject']}):\n\n{prompt_body}\n\n"
+                            "Handle Kian's reply naturally using your normal Symphony tools: "
+                            "if he approved or answered your question, save the finalized technical plan with `symphony.set_plan` "
+                            "(pass `preview=True` for visual/UI work or Preview tasks unless Kian asked to skip preview), "
+                            "move the issue to `Todo` with `symphony.set_issue_state` (pass `preview=True` for Preview tasks, `preview=False` if Kian opted out), "
+                            "and send a brief plain-English confirmation "
+                            f"with `symphony.send_email(repo={repo!r}, thread_id={thread_id!r}, expect_reply=False, ...)`. "
+                            "If he asked questions, wants more information, or wants changes, reply naturally in plain English on the same thread with `expect_reply=True`—"
+                            "go with the flow of the conversation, staying brief when a quick answer fits and giving concrete, useful details (tradeoffs, manual setup involved, caveats, pros/cons) whenever he asks for more info instead of just rewording earlier options. "
+                            "If he declined, leave it in Backlog (or cancel if asked) and send a brief confirmation with `expect_reply=False`."
+                        )
                     await self.app.respond(repo, prompt, (issue_id,) if issue_id else (), attachments=attachments)
                     processed += 1
                 except (OSError, RuntimeError, TimeoutError, ValueError) as error:
@@ -1088,6 +1190,79 @@ class BacklogGardener:
                             self.runner.wake.set()
                     self._set_active_issue(issue_id or thread_id, False)
         return {"status": "ok", "processed": processed}
+
+    async def notify_preview_ready(self, issue_id, *, repo="", revision=""):
+        """Email walkthrough screenshots and video on the existing thread when a Preview task is ready for approval."""
+        if not self.mail.configured():
+            return False
+        email_rows = self.runner.rows(
+            "SELECT thread_id, repo, subject, rfc_message_id FROM email_threads WHERE issue=? ORDER BY updated DESC LIMIT 1",
+            (issue_id,),
+        )
+        if not email_rows:
+            return False
+        thread = email_rows[0]
+        target_repo = repo or thread["repo"]
+        try:
+            async with asyncio.timeout(45):
+                live = await self.linear.issue(issue_id)
+                title = (live or {}).get("title") or issue_id
+                url = (live or {}).get("url") or ""
+                video_path = self.runner.artifacts(issue_id) / VIDEO_NAME
+                attachments = []
+                if video_path.is_file() and not video_path.is_symlink():
+                    frames = await asyncio.to_thread(_extract_preview_frames, video_path)
+                    attachments.extend(frames)
+                    video_bytes = await asyncio.to_thread(video_path.read_bytes)
+                    if video_bytes and len(video_bytes) <= VIDEO_LIMIT:
+                        attachments.append((f"{issue_id}-preview.webm", "video/webm", video_bytes))
+                subject = thread["subject"] or f"[{issue_id}] Preview ready"
+                if not subject.lower().startswith("re:"):
+                    subject = f"Re: {subject}"
+                has_frames = any(ctype == "image/png" for _, ctype, _ in attachments)
+                has_video = any(ctype == "video/webm" for _, ctype, _ in attachments)
+                media_desc = (
+                    "the walkthrough video and preview screenshots" if (has_frames and has_video)
+                    else "the walkthrough video" if has_video
+                    else "the preview screenshots" if has_frames
+                    else "the preview"
+                )
+                lines = [
+                    f"Preview is ready for {issue_id} ({title}).",
+                    "",
+                    f"I attached {media_desc} so you can review how it looks before anything merges to main.",
+                    "",
+                    "Reply with:",
+                    '- "approve" to merge to main',
+                    '- "discard" to cancel',
+                    "- or any changes you want me to make",
+                ]
+                if url:
+                    lines.extend(["", f"Linear: {url}"])
+                sent = await self.mail.send(
+                    subject,
+                    "\n".join(lines),
+                    thread_id=thread["thread_id"],
+                    in_reply_to=thread["rfc_message_id"],
+                    attachments=attachments,
+                )
+                now = time.time()
+                with self.runner.db:
+                    self.runner.db.execute(
+                        "UPDATE email_threads SET last_message_id=?, rfc_message_id=?, active=1, updated=? WHERE thread_id=?",
+                        (sent["id"], sent["rfcMessageId"], now, thread["thread_id"]),
+                    )
+                await self._sync_awaiting_label(issue_id, True, live=live)
+            if target_repo:
+                self.runner.chat(
+                    "system",
+                    f"Emailed preview walkthrough ({len(attachments)} attachment{'s' if len(attachments) != 1 else ''}) for {issue_id}.",
+                    repo=target_repo,
+                )
+            return True
+        except (OSError, RuntimeError, TimeoutError, ValueError) as error:
+            self.last_error = redact(str(error))[:400]
+            return False
 
     async def notify_autonomous_completion(self, issue_id, *, repo="", tier_label="Tier 1", revision=""):
         """Mention the workspace owner in Linear (and reply on any email thread) when a triaged issue ships."""

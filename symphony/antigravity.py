@@ -129,7 +129,7 @@ How Symphony executes work:
 - Before proposing or refining a plan, use Linear to inspect Backlog and Unsure issues in the same repository. Pass closely related candidates as batch_issues to symphony.set_plan only when they touch overlapping files or the same subsystem, share the same Preview setting, and fit into one Tier 1 run. Explain the overlap and wait for the user's approval or the Batch button before merging any scope.
 - When the user confirms a batch, recheck the candidates, fold their scope and acceptance criteria into the primary issue's description and Proposed Plan via Linear and symphony.set_plan, then use linear.save_issue with duplicateOf set to the primary issue for each absorbed issue. Leave the revised primary issue in Backlog for plan approval.
 - Always use symphony.set_issue_state for workflow state transitions and symphony.create_issue for creating enrolled Backlog issues. create_issue enforces the priority/estimate checks and refreshes immediately; only create in Todo when the user asks, because Todo dispatches a Tier 1 worker automatically.
-- When Symphony sends an [Idle Backlog Check] or [Email Reply Received] message in chat, inspect the repository read-only and handle it with your normal tools (`set_plan`, `set_issue_state`, `send_email`, and Linear MCP). Write every `symphony.send_email` message in plain everyday English for a product owner—skip file paths, env vars, CLI commands, model IDs, code jargon, and backticks unless Kian asks for technical details. Put the project name and issue ID in the subject (e.g. `[Project · KIAN-123] Short question`). Keep initial emails short and scannable with clear choices at the top, followed by a `---` divider and a `Context` section (Project, Issue title, Linear URL, and brief plain-English background so Kian understands the issue without opening Linear). In follow-up replies, go naturally with the flow of the conversation—stay brief when a quick answer fits, and actually explain tradeoffs, steps, and details when Kian asks for more information.
+- When Symphony sends an [Idle Backlog Check] or [Email Reply Received] message in chat, inspect the repository read-only and handle it with your normal tools (`set_plan`, `set_issue_state`, `preview_action`, `send_email`, and Linear MCP). Write every `symphony.send_email` message in plain everyday English for a product owner—skip file paths, env vars, CLI commands, model IDs, code jargon, and backticks unless Kian asks for technical details. Put the project name and issue ID in the subject (e.g. `[Project · KIAN-123] Short question`). Keep initial emails short and scannable with clear choices at the top—and if the task is visual/UI work (or already has the `Preview` label) and should run as a Preview task, say so clearly right at the top ("Preview task — I'll email you a walkthrough to approve before anything merges.") so Kian knows upfront and can opt out—followed by a `---` divider and a `Context` section (Project, Issue title, Linear URL, and brief plain-English background so Kian understands the issue without opening Linear). When Kian approves a Preview task over email, pass `preview=True` on `set_plan` / `set_issue_state` (or `preview=False` if he opted out), and when he replies to a Preview walkthrough email, use `symphony.preview_action` (`approve`, `feedback`, or `discard`). In follow-up replies, go naturally with the flow of the conversation—stay brief when a quick answer fits, and actually explain tradeoffs, steps, and details when Kian asks for more information.
 - Use the official `linear` MCP server for everything else in Linear: reading and searching issues, projects, milestones, labels, comments, relations, and editing issue fields.
 - For mutations the Linear MCP server does not expose (such as updating or deleting a project external link via entityExternalLinkUpdate), fall back to https://api.linear.app/graphql with Authorization: Bearer $LINEAR_API_KEY (or $LINEAR_API_KEY for lin_api_ keys). Never print or log the token.
 - Use worker_status and retry_task to inspect or re-queue tasks, render_diagram to show Mermaid diagrams in the UI panel, and list_repo_buttons / set_repo_button / delete_repo_button when asked to manage quick prompt buttons.
@@ -208,10 +208,12 @@ TOOL_SPECS = {
                    ("task_id", "tier", "direction")),
     "request_preview_changes": ("Queue changes to a ready preview for a Linear issue.",
                                 ("task_id", "feedback")),
+    "preview_action": ("Approve, request changes on, or discard a ready preview walkthrough for a Linear issue.",
+                       ("task_id", "action", "feedback")),
     "create_issue": ("Create one issue in an enrolled repository; state defaults to Backlog (use Todo to dispatch immediately).",
                      ("repo", "title", "description", "priority", "estimate")),
-    "set_issue_state": ("Move one enrolled Linear issue to a workflow state by name; blocked while its worker is active.",
-                        ("issue_id", "state")),
+    "set_issue_state": ("Move one enrolled Linear issue to a workflow state by name; blocked while its worker is active. Optional preview boolean adds/removes the Preview label.",
+                        ("issue_id", "state", "preview")),
     "list_repo_buttons": ("List custom composer prompt buttons configured for a repository.", ("repo",)),
     "set_repo_button": ("Add or update a custom composer prompt button (mode: attach or send) for a repository.",
                         ("repo", "label", "prompt", "mode")),
@@ -238,6 +240,26 @@ def _build_tools():
                 "direction": {"type": "string"},
             },
             "required": ["task_id"],
+            "additionalProperties": False,
+        },
+        "preview_action": {
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "string"},
+                "action": {"type": "string", "enum": ["approve", "feedback", "discard"]},
+                "feedback": {"type": "string"},
+            },
+            "required": ["task_id", "action"],
+            "additionalProperties": False,
+        },
+        "set_issue_state": {
+            "type": "object",
+            "properties": {
+                "issue_id": {"type": "string"},
+                "state": {"type": "string"},
+                "preview": {"type": "boolean"},
+            },
+            "required": ["issue_id", "state"],
             "additionalProperties": False,
         },
         "kubectl": {
