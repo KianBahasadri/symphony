@@ -715,18 +715,44 @@ class IdleNudgeAndEmailTests(unittest.IsolatedAsyncioTestCase):
         # Second call is deduplicated.
         self.assertFalse(await self.app.gardener.notify_autonomous_completion("KIAN-250", repo=REPO))
 
-        # Issue that went through Gmail approval is NOT treated as autonomous without Kian.
+        # Issue that went through Gmail approval ALSO gets a Linear @ mention comment + Gmail thread reply.
         emailed = self.linear.add_issue("KIAN-251", title="Emailed issue", labels=("Feature",), estimate=2)
         self.app.gardener._record_nudge("KIAN-251", REPO, emailed["updatedAt"])
         await self.app.tool("send_email", {
             "repo": REPO, "issue_id": "KIAN-251", "subject": "Plan", "body": "Looks good?",
         })
+        sent_before = len(self.app.gardener.gmail.sent)
+        self.assertTrue(await self.app.gardener.notify_autonomous_completion(
+            "KIAN-251", repo=REPO, tier_label="Tier 1", revision="1234567890abcdef",
+        ))
+        self.assertEqual(len(self.linear.comments), 2)
+        self.assertEqual(self.linear.comments[1][0], "lin-KIAN-251")
+        self.assertIn("https://linear.app/kian/profiles/kian", self.linear.comments[1][1])
+        self.assertIn("1234567890ab", self.linear.comments[1][1])
+        self.assertEqual(len(self.app.gardener.gmail.sent), sent_before + 1)
+        completion_mail = self.app.gardener.gmail.sent[-1]
+        self.assertEqual(completion_mail["subject"], "Re: Plan")
+        self.assertIn("KIAN-251", completion_mail["body"])
+        self.assertIn("1234567890ab", completion_mail["body"])
+        # Second call is deduplicated.
         self.assertFalse(await self.app.gardener.notify_autonomous_completion("KIAN-251", repo=REPO))
 
-        # Manually dispatched issue (not in triage_nudges) does NOT trigger autonomous comment.
+        # Manually dispatched issue (not in triage_nudges) does NOT trigger completion mention.
         self.linear.add_issue("KIAN-252", title="Manual issue", labels=("Bug",), estimate=1)
         self.assertFalse(await self.app.gardener.notify_autonomous_completion("KIAN-252", repo=REPO))
-        self.assertEqual(len(self.linear.comments), 1)
+        self.assertEqual(len(self.linear.comments), 2)
+
+        # Daily email cap reached: non-autofixable issues are skipped, auto-fixable small Bugs still qualify.
+        self.app.gardener.save_settings({"dailyEmailLimit": 1, "maxOpenThreadsPerRepo": 5})
+        feature_only = self.linear.add_issue("KIAN-253", title="Feature idea", labels=("Feature",), estimate=1)
+        small_bug = self.linear.add_issue("KIAN-254", title="Small bug", labels=("Bug",), estimate=1)
+        self._set_snapshot([feature_only])
+        self.assertEqual(self.app.gardener._find_candidates(limit=2, ignore_idle_window=True), [])
+        self._set_snapshot([feature_only, small_bug])
+        self.assertEqual(
+            [iss["identifier"] for _, iss in self.app.gardener._find_candidates(limit=2, ignore_idle_window=True)],
+            ["KIAN-254"],
+        )
 
     async def test_activity_limit_overflow_does_not_crash_and_gardener_loop_recovers(self):
         from symphony.antigravity import ACTIVITY_ITEM_LIMIT

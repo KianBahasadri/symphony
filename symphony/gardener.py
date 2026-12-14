@@ -627,6 +627,7 @@ class BacklogGardener:
         idle_seconds = cfg["idleMinutes"] * 60
         max_open_threads = cfg["maxOpenThreadsPerRepo"]
         allow_autofix = cfg["autoFixBugs"]
+        gmail_budget = self.gmail.configured() and self._emails_sent_today() < cfg["dailyEmailLimit"]
         idle_by_repo = {}
         best_by_repo = {}
         active_thread_issues = {
@@ -656,6 +657,8 @@ class BacklogGardener:
                     continue
                 identifier = str(issue.get("identifier") or "").strip()
                 if not identifier or identifier in active_thread_issues or has_label(issue, AWAITING_REPLY_LABEL):
+                    continue
+                if not gmail_budget and not _can_autofix_issue(issue, allow_autofix=allow_autofix):
                     continue
                 prior_rows = self.runner.rows("SELECT * FROM triage_nudges WHERE issue=?", (identifier,))
                 if prior_rows:
@@ -930,34 +933,60 @@ class BacklogGardener:
         return {"status": "ok", "processed": processed}
 
     async def notify_autonomous_completion(self, issue_id, *, repo="", tier_label="Tier 1", revision=""):
-        """Mention the workspace owner in a Linear comment when an idle-triaged issue finishes without email."""
+        """Mention the workspace owner in Linear (and reply on any Gmail thread) when a triaged issue ships."""
         nudge_rows = self.runner.rows(
             "SELECT repo, notified FROM triage_nudges WHERE issue=?", (issue_id,),
         )
         if not nudge_rows or nudge_rows[0]["notified"]:
             return False
-        if self.runner.rows("SELECT 1 FROM email_threads WHERE issue=? LIMIT 1", (issue_id,)):
-            return False
+        email_rows = self.runner.rows(
+            "SELECT thread_id, subject, rfc_message_id FROM email_threads WHERE issue=? ORDER BY updated DESC LIMIT 1",
+            (issue_id,),
+        )
         with self.runner.db:
             self.runner.db.execute("UPDATE triage_nudges SET notified=1 WHERE issue=?", (issue_id,))
         target_repo = repo or nudge_rows[0]["repo"]
+        live = None
         try:
             async with asyncio.timeout(25):
                 live = await self.linear.issue(issue_id)
                 owner_url = await self.linear.owner_profile_url()
                 prefix = f"{owner_url} " if owner_url else ""
+                via = "after your email approval" if email_rows else "autonomously via Idle Backlog Triage"
                 lines = [
-                    f"{prefix}Completed this issue autonomously via Idle Backlog Triage ({tier_label}).",
+                    f"{prefix}Shipped this issue {via} ({tier_label}).",
                     "",
                     f"- Repository: `{target_repo}`",
                 ]
                 if revision:
                     lines.append(f"- Commit: `{revision[:12]}`")
                 await self.linear.comment(live["id"], "\n".join(lines))
+            if email_rows and self.gmail.configured():
+                thread = email_rows[0]
+                subject = thread["subject"] or f"{issue_id} shipped"
+                if not subject.lower().startswith("re:"):
+                    subject = f"Re: {subject}"
+                title = (live or {}).get("title") or issue_id
+                url = (live or {}).get("url") or ""
+                rev_note = f" (commit {revision[:12]})" if revision else ""
+                body = f"Done — shipped {issue_id} ({title}) to main via {tier_label}{rev_note}."
+                if url:
+                    body += f"\n\n{url}"
+                sent = await self.gmail.send(
+                    subject, body,
+                    thread_id=thread["thread_id"],
+                    in_reply_to=thread["rfc_message_id"],
+                )
+                with self.runner.db:
+                    self.runner.db.execute(
+                        "UPDATE email_threads SET last_message_id=?, rfc_message_id=?, updated=? WHERE thread_id=?",
+                        (sent["id"], sent["rfcMessageId"], time.time(), thread["thread_id"]),
+                    )
             if target_repo:
+                extra = " + Gmail reply" if (email_rows and self.gmail.configured()) else ""
                 self.runner.chat(
                     "system",
-                    f"Posted Linear completion mention for autonomous fix {issue_id} ({tier_label}).",
+                    f"Posted Linear completion mention{extra} for {issue_id} ({tier_label}).",
                     repo=target_repo,
                 )
             return True
