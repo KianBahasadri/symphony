@@ -24,7 +24,7 @@ from uuid import uuid4
 from .execution import redact, register_secrets, write_private_text
 from .preview import VIDEO_LIMIT, VIDEO_NAME
 from .runner import open_blockers
-from .services import CLOSED_STATES, ISSUE_ID, has_label, has_preview_label
+from .services import CLOSED_STATES, ISSUE_ID, command, has_label, has_preview_label
 
 
 MAIL_JMAP_BASE_URL = "http://stalwart.mail.svc.cluster.local:8080"
@@ -70,6 +70,13 @@ SENSITIVE_RE = re.compile(
     r"rbac|clusterrole|pod\s*security|firewall|drop\s+table|delete\s+database|production\s+secret)\b",
     re.I,
 )
+RESEARCH_RE = re.compile(
+    r"\b(research|investigate|investigation|compare|comparison|evaluate|evaluation|"
+    r"choose\s+a|feasibility|spike|architecture\s+decision|study|audit|recommend(?:ation)?|survey)\b",
+    re.I,
+)
+RESEARCH_INDEX_DOCS = {"README.md", "docs/README.md", "AGENTS.md", "CLAUDE.md"}
+RESEARCH_EMAIL_MAX_CHARS = 24_000
 EMAIL_RE = re.compile(r"^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$")
 TAG_RE = re.compile(r"<[^>]+>")
 QUOTED_SPLIT_RE = re.compile(r"^\s*On .+wrote:\s*$", re.I)
@@ -103,6 +110,17 @@ def _bounded_int(raw, default, minimum, maximum):
 def _is_sensitive_issue(issue):
     blob = f"{issue.get('title') or ''}\n{issue.get('description') or ''}"
     return bool(SENSITIVE_RE.search(blob))
+
+
+def _is_research_issue(issue, *, has_topic_doc=False):
+    title = str(issue.get("title") or "")
+    if RESEARCH_RE.search(title):
+        return True
+    if has_topic_doc:
+        desc = str(issue.get("description") or "").split("## Proposed Plan", 1)[0][:800]
+        if RESEARCH_RE.search(desc):
+            return True
+    return False
 
 
 def _can_autofix_issue(issue, *, allow_autofix):
@@ -1301,38 +1319,130 @@ class BacklogGardener:
             self.last_error = redact(str(error))[:400]
             return False
 
+    async def _collect_research_docs(self, issue_id, repo, revision):
+        docs = []
+        if repo and revision:
+            repo_path = self.runner.repo_dir(repo)
+            if repo_path.is_dir():
+                with suppress(RuntimeError, OSError, TimeoutError):
+                    changed = (await command(
+                        "git", "-C", str(repo_path), "diff-tree", "--no-commit-id", "--name-only", "-r", revision,
+                        timeout=15,
+                    )).splitlines()
+                    md_files = [p.strip() for p in changed if p.strip().lower().endswith(".md")]
+                    topic_docs = [p for p in md_files if p not in RESEARCH_INDEX_DOCS]
+                    chosen = (topic_docs or md_files)[:3]
+                    for rel in chosen:
+                        with suppress(RuntimeError, OSError, TimeoutError):
+                            content = await command(
+                                "git", "-C", str(repo_path), "show", f"{revision}:{rel}",
+                                timeout=15,
+                            )
+                            if content.strip():
+                                docs.append((rel, content.strip()))
+        if not docs:
+            notes = self.runner.artifacts(issue_id) / "notes.md"
+            if notes.is_file() and not notes.is_symlink():
+                with suppress(OSError, UnicodeError):
+                    text = notes.read_text(encoding="utf-8", errors="replace").strip()
+                    if text:
+                        docs.append(("notes.md", text))
+        return docs
+
+    async def _email_research_results(self, issue_id, live, *, target_repo, tier_label, revision, docs):
+        if not self.mail.configured():
+            return False
+        email_rows = self.runner.rows(
+            "SELECT thread_id, subject, rfc_message_id FROM email_threads WHERE issue=? ORDER BY updated DESC LIMIT 1",
+            (issue_id,),
+        )
+        title = (live or {}).get("title") or issue_id
+        url = (live or {}).get("url") or ""
+        project_name = str(((live or {}).get("project") or {}).get("name") or "").strip() or (
+            target_repo.split("/")[-1] if target_repo else "Symphony"
+        )
+        if email_rows:
+            thread = email_rows[0]
+            subject = thread["subject"] or f"[{project_name} · {issue_id}] Research results: {title}"
+            if not subject.lower().startswith("re:"):
+                subject = f"Re: {subject}"
+            send_thread_id = thread["thread_id"]
+            send_in_reply_to = thread["rfc_message_id"]
+        else:
+            subject = f"[{project_name} · {issue_id}] Research results: {title}"[:200]
+            send_thread_id = ""
+            send_in_reply_to = ""
+        header = [f"Research completed for {issue_id}: {title} ({tier_label})."]
+        if url:
+            header.append(f"Linear: {url}")
+        if target_repo:
+            for rel, _ in docs:
+                if rel != "notes.md":
+                    header.append(f"Saved doc: https://github.com/{target_repo}/blob/main/{rel}")
+            if revision:
+                header.append(f"Commit: https://github.com/{target_repo}/commit/{revision}")
+        sections = ["\n".join(header)]
+        remaining = RESEARCH_EMAIL_MAX_CHARS
+        for rel, content in docs:
+            if remaining <= 0:
+                break
+            chunk = content[:remaining]
+            if len(content) > remaining:
+                chunk += "\n\n... (truncated — see saved doc link above for full text)"
+            sections.append(f"---\n\n{rel}\n\n{chunk}")
+            remaining -= len(chunk)
+        await self.mail.send(
+            subject,
+            "\n\n".join(sections),
+            thread_id=send_thread_id,
+            in_reply_to=send_in_reply_to,
+        )
+        if target_repo:
+            self.runner.chat("system", f"Emailed research results for {issue_id}.", repo=target_repo)
+        return True
+
     async def notify_autonomous_completion(self, issue_id, *, repo="", tier_label="Tier 1", revision=""):
-        """Mention the workspace owner in a Linear comment when a triaged issue ships."""
+        """Mention the workspace owner in Linear for triaged completions, and email results for research tasks."""
         nudge_rows = self.runner.rows(
             "SELECT repo, notified FROM triage_nudges WHERE issue=?", (issue_id,),
         )
-        if not nudge_rows or nudge_rows[0]["notified"]:
-            return False
+        should_mention = bool(nudge_rows and not nudge_rows[0]["notified"])
         had_email = bool(self.runner.rows("SELECT 1 FROM email_threads WHERE issue=? LIMIT 1", (issue_id,)))
-        with self.runner.db:
-            self.runner.db.execute("UPDATE triage_nudges SET notified=1 WHERE issue=?", (issue_id,))
-        target_repo = repo or nudge_rows[0]["repo"]
+        target_repo = repo or (nudge_rows[0]["repo"] if nudge_rows else "")
+        if should_mention:
+            with self.runner.db:
+                self.runner.db.execute("UPDATE triage_nudges SET notified=1 WHERE issue=?", (issue_id,))
         try:
-            async with asyncio.timeout(25):
+            async with asyncio.timeout(30):
                 live = await self.linear.issue(issue_id)
-                owner_url = await self.linear.owner_profile_url()
-                prefix = f"{owner_url} " if owner_url else ""
-                via = "after your email approval" if had_email else "autonomously via Idle Backlog Triage"
-                lines = [
-                    f"{prefix}Shipped this issue {via} ({tier_label}).",
-                    "",
-                    f"- Repository: `{target_repo}`",
-                ]
-                if revision:
-                    lines.append(f"- Commit: `{revision[:12]}`")
-                await self.linear.comment(live["id"], "\n".join(lines))
-            if target_repo:
-                self.runner.chat(
-                    "system",
-                    f"Posted Linear completion mention for {issue_id} ({tier_label}).",
-                    repo=target_repo,
-                )
-            return True
+                did_any = False
+                if should_mention:
+                    owner_url = await self.linear.owner_profile_url()
+                    prefix = f"{owner_url} " if owner_url else ""
+                    via = "after your email approval" if had_email else "autonomously via Idle Backlog Triage"
+                    lines = [
+                        f"{prefix}Shipped this issue {via} ({tier_label}).",
+                        "",
+                        f"- Repository: `{target_repo}`",
+                    ]
+                    if revision:
+                        lines.append(f"- Commit: `{revision[:12]}`")
+                    await self.linear.comment(live["id"], "\n".join(lines))
+                    if target_repo:
+                        self.runner.chat(
+                            "system",
+                            f"Posted Linear completion mention for {issue_id} ({tier_label}).",
+                            repo=target_repo,
+                        )
+                    did_any = True
+                docs = await self._collect_research_docs(issue_id, target_repo, revision)
+                has_topic_doc = any(rel not in RESEARCH_INDEX_DOCS and rel != "notes.md" for rel, _ in docs)
+                if _is_research_issue(live, has_topic_doc=has_topic_doc) and docs:
+                    if await self._email_research_results(
+                        issue_id, live, target_repo=target_repo, tier_label=tier_label, revision=revision, docs=docs,
+                    ):
+                        did_any = True
+                return did_any
         except (OSError, RuntimeError, TimeoutError, ValueError) as error:
             self.last_error = redact(str(error))[:400]
             return False

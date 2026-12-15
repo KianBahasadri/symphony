@@ -807,10 +807,31 @@ class IdleNudgeAndEmailTests(unittest.IsolatedAsyncioTestCase):
         # Second call is deduplicated.
         self.assertFalse(await self.app.gardener.notify_autonomous_completion("KIAN-251", repo=REPO))
 
-        # Manually dispatched issue (not in triage_nudges) does NOT trigger completion mention.
+        # Manually dispatched non-research issue (not in triage_nudges) does NOT trigger completion mention or email.
         self.linear.add_issue("KIAN-252", title="Manual issue", labels=("Bug",), estimate=1)
+        sent_before_manual = len(self.app.gardener.mail.sent)
         self.assertFalse(await self.app.gardener.notify_autonomous_completion("KIAN-252", repo=REPO))
         self.assertEqual(len(self.linear.comments), 2)
+        self.assertEqual(len(self.app.gardener.mail.sent), sent_before_manual)
+
+        # Research / comparison task emails the saved research doc right to Kian (in addition to Linear mention if triaged).
+        research = self.linear.add_issue(
+            "KIAN-259", title="Choose a no-code design tool for Academy", labels=("Improvement",), estimate=2,
+        )
+        self.app.gardener._record_nudge("KIAN-259", REPO, research["updatedAt"])
+        with patch.object(
+            self.app.gardener, "_collect_research_docs",
+            AsyncMock(return_value=[("docs/design-handoff.md", "# Design Handoff\n\nUse VisBug + DevTools.")]),
+        ):
+            self.assertTrue(await self.app.gardener.notify_autonomous_completion(
+                "KIAN-259", repo=REPO, tier_label="Tier 1", revision="deadbeef12345678",
+            ))
+        self.assertEqual(len(self.linear.comments), 3)
+        self.assertEqual(len(self.app.gardener.mail.sent), sent_before_manual + 1)
+        research_mail = self.app.gardener.mail.sent[-1]
+        self.assertIn("Research results", research_mail["subject"])
+        self.assertIn("Use VisBug + DevTools.", research_mail["body"])
+        self.assertIn(f"https://github.com/{REPO}/blob/main/docs/design-handoff.md", research_mail["body"])
 
         # Daily email cap reached: non-auto-dispatchable issues (sensitive or > 3 pts) are skipped;
         # clear issues of any label (<= 3 pts) still qualify.
