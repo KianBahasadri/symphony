@@ -372,7 +372,8 @@ coordinator turn:
     personal `LINEAR_API_KEY`. Both OAuth credentials are stripped from coordinator and
     worker subprocesses and redacted from logs.
   - Issues with one blocking question or stale vague issues (`>= staleDays`, default 3
-    days) can be emailed via `symphony.send_email` through Kian's in-cluster Stalwart mail
+    days) can be emailed as formatted HTML (`text/html` with a clean `text/plain`
+    alternative) via `symphony.send_email` through Kian's in-cluster Stalwart mail
     server (`http://stalwart.mail.svc.cluster.local:8080/jmap/`, using a dedicated
     `symphony@klever.lol` mailbox minted via `./mail mint symphony` in `self-hosted`,
     verified on save and stored privately at `home/.gemini/antigravity-cli/symphony-mail.json`

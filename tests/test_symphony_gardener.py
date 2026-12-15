@@ -19,6 +19,7 @@ from symphony.gardener import (
     MailClient,
     SYMPHONY_ORIGIN_HEADER,
     SYMPHONY_ORIGIN_VALUE,
+    format_email_bodies,
     strip_quoted_reply,
     verify_reply_sender,
 )
@@ -148,13 +149,14 @@ class FakeMail:
         self._configured = False
         return self.status()
 
-    async def send(self, subject, body_text, *, thread_id="", in_reply_to="", references="", attachments=()):
+    async def send(self, subject, body, *, html_body=None, thread_id="", in_reply_to="", references="", attachments=()):
+        text_body, rendered_html = format_email_bodies(body, html_body=html_body)
         idx = len(self.sent) + 1
         tid = thread_id or f"<symphony-{idx}@klever.lol>"
         msg_id = f"<symphony-{idx}@klever.lol>"
         entry = {
             "id": msg_id, "threadId": tid, "rfcMessageId": msg_id, "to": "kian@example.test",
-            "subject": subject, "body": body_text, "inReplyTo": in_reply_to,
+            "subject": subject, "body": text_body, "htmlBody": rendered_html, "inReplyTo": in_reply_to,
             "attachments": list(attachments),
         }
         self.sent.append(entry)
@@ -239,6 +241,11 @@ class MailClientTests(unittest.IsolatedAsyncioTestCase):
             root_bare = root_tid.strip("<>")
             self.assertEqual(sent["to"], "kianbahasadri@gmail.com")
             self.assertEqual(created_emails[0][f"header:{SYMPHONY_ORIGIN_HEADER}:asText"], SYMPHONY_ORIGIN_VALUE)
+            self.assertEqual(created_emails[0]["textBody"], [{"partId": "text", "type": "text/plain"}])
+            self.assertEqual(created_emails[0]["htmlBody"], [{"partId": "html", "type": "text/html"}])
+            self.assertEqual(created_emails[0]["bodyValues"]["text"]["value"], "Which option?")
+            self.assertIn("<!doctype html>", created_emails[0]["bodyValues"]["html"]["value"])
+            self.assertIn("Which option?</p>", created_emails[0]["bodyValues"]["html"]["value"])
             self.assertEqual(submissions[0]["create"]["sub1"]["envelope"]["rcptTo"], [{"email": "kianbahasadri@gmail.com"}])
 
             self.assertIsNone(await self.client.find_reply(root_tid, after_message_id=sent["id"]))
@@ -391,6 +398,46 @@ class MailClientTests(unittest.IsolatedAsyncioTestCase):
         removed = self.client.clear_credentials()
         self.assertFalse(removed["configured"])
         self.assertFalse(self.path.exists())
+
+    def test_format_email_bodies_renders_html_and_strips_raw_markdown(self):
+        # Markdown input (e.g. **bold**, `code`, ---, <url>) renders as styled HTML and clean plain text.
+        md_body = (
+            "Preview task — I'll email you a walkthrough to approve.\n\n"
+            "---\n\n"
+            "**Context**\n\n"
+            "- **Project:** `argument-arena`\n"
+            "- **Link:** <https://linear.app/kian/issue/KIAN-1054>\n"
+        )
+        text_body, html_body = format_email_bodies(md_body)
+        self.assertIn("<strong>Context</strong>", html_body)
+        self.assertIn("<code ", html_body)
+        self.assertIn("argument-arena</code>", html_body)
+        self.assertIn('<a href="https://linear.app/kian/issue/KIAN-1054">https://linear.app/kian/issue/KIAN-1054</a>', html_body)
+        self.assertIn("<hr ", html_body)
+        for forbidden in ("**Context**", "`argument-arena`", "<https://linear.app/kian/issue/KIAN-1054>"):
+            self.assertNotIn(forbidden, html_body)
+            self.assertNotIn(forbidden, text_body)
+        self.assertIn("Context", text_body)
+        self.assertIn("argument-arena", text_body)
+        self.assertIn("https://linear.app/kian/issue/KIAN-1054", text_body)
+
+        # Clean HTML input is styled/wrapped without escaping tags, converts stray <url> links, and strips unsafe tags.
+        raw_html = (
+            "<p onclick=\"alert(1)\">Ready for <strong>KIAN-1054</strong>.</p>"
+            "<script>alert(1)</script>"
+            "<hr>"
+            "<ul><li><strong>Repo:</strong> <code>cleverorg</code></li>"
+            "<li><strong>Link:</strong> <https://linear.app/kian/issue/KIAN-1054></li></ul>"
+        )
+        html_text_out, html_doc_out = format_email_bodies(raw_html)
+        self.assertNotIn("&lt;p", html_doc_out)
+        self.assertNotIn("<script", html_doc_out)
+        self.assertNotIn("onclick", html_doc_out)
+        self.assertIn("<strong>KIAN-1054</strong>", html_doc_out)
+        self.assertIn('<a href="https://linear.app/kian/issue/KIAN-1054">https://linear.app/kian/issue/KIAN-1054</a>', html_doc_out)
+        self.assertIn("Ready for KIAN-1054.", html_text_out)
+        self.assertIn("• Repo: cleverorg", html_text_out)
+        self.assertNotIn("<p", html_text_out)
 
 
 class IdleNudgeAndEmailTests(unittest.IsolatedAsyncioTestCase):
@@ -731,6 +778,8 @@ class IdleNudgeAndEmailTests(unittest.IsolatedAsyncioTestCase):
         await self.app.update_config({"action": "test_mail"})
         self.assertEqual(len(self.app.gardener.mail.sent), 1)
         self.assertIn("connection test", self.app.gardener.mail.sent[0]["subject"])
+        self.assertIn("<!doctype html>", self.app.gardener.mail.sent[0]["htmlBody"])
+        self.assertIn("Symphony klever.lol Mail integration is connected", self.app.gardener.mail.sent[0]["body"])
 
         cleared = await self.app.update_config({"action": "clear_mail_credentials"})
         self.assertFalse(cleared["mail"]["configured"])
@@ -832,6 +881,9 @@ class IdleNudgeAndEmailTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Research results", research_mail["subject"])
         self.assertIn("Use VisBug + DevTools.", research_mail["body"])
         self.assertIn(f"https://github.com/{REPO}/blob/main/docs/design-handoff.md", research_mail["body"])
+        self.assertNotIn("# Design Handoff", research_mail["body"])
+        self.assertIn("Design Handoff</h1>", research_mail["htmlBody"])
+        self.assertIn(f'<a href="https://github.com/{REPO}/blob/main/docs/design-handoff.md">docs/design-handoff.md</a>', research_mail["htmlBody"])
 
         # Daily email cap reached: non-auto-dispatchable issues (sensitive or > 3 pts) are skipped;
         # clear issues of any label (<= 3 pts) still qualify.
@@ -1123,6 +1175,9 @@ class IdleNudgeAndEmailTests(unittest.IsolatedAsyncioTestCase):
         preview_mail = self.app.gardener.mail.sent[-1]
         self.assertEqual(preview_mail["subject"], "Re: [Fixture · KIAN-600] Ready to build?")
         self.assertIn("approve", preview_mail["body"])
+        self.assertIn("<ul ", preview_mail["htmlBody"])
+        self.assertIn('<strong>"approve"</strong>', preview_mail["htmlBody"])
+        self.assertIn('<a href="https://linear.app/kian/issue/KIAN-600">https://linear.app/kian/issue/KIAN-600</a>', preview_mail["htmlBody"])
         self.assertEqual([(n, t) for n, t, _ in preview_mail["attachments"]], [("preview-1.png", "image/png"), ("KIAN-600-preview.webm", "video/webm")])
         self.assertIn(AWAITING_REPLY_LABEL, [n["name"] for n in self.linear.issues["KIAN-600"]["labels"]["nodes"]])
         row = self.runner.rows("SELECT active FROM email_threads WHERE thread_id=?", (tid,))[0]

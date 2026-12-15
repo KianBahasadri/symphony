@@ -5,6 +5,7 @@ import base64
 from contextlib import suppress
 from datetime import datetime, timezone
 import html
+from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 from uuid import uuid4
+
+import mistune
 
 from .execution import redact, register_secrets, write_private_text
 from .preview import VIDEO_LIMIT, VIDEO_NAME
@@ -82,6 +85,259 @@ TAG_RE = re.compile(r"<[^>]+>")
 QUOTED_SPLIT_RE = re.compile(r"^\s*On .+wrote:\s*$", re.I)
 DKIM_PASS_RE = re.compile(r"\bdkim=pass\b", re.I)
 DKIM_DOMAIN_RE = re.compile(r"\bheader\.d=([a-z0-9.-]+)", re.I)
+
+_EMAIL_MD = mistune.create_markdown(escape=True, plugins=["table", "strikethrough", "task_lists", "url"])
+_HTML_FRAGMENT_RE = re.compile(
+    r"</(?:p|div|h[1-6]|ul|ol|li|strong|em|b|i|a|code|pre|blockquote|table)>|"
+    r"<(?:p|div|h[1-6]|ul|ol|table)(?:\s[^>]*)?>|<a\s[^>]*\bhref\s*=|<hr(?:\s[^>]*)?/?>",
+    re.I,
+)
+_BARE_AUTOLINK_RE = re.compile(
+    r"(<(?:code|pre|a)\b[^>]*>.*?</(?:code|pre|a)>)|<(https?://[^\s<>]+)>|(<[^>]+>)",
+    re.I | re.S,
+)
+_VOID_HTML_TAGS = {
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr",
+}
+_UNSAFE_HTML_TAGS = {"script", "iframe", "object", "embed", "style"}
+_EMAIL_TAG_STYLES = {
+    "h1": "margin:20px 0 10px;font-size:20px;font-weight:600;line-height:1.3;",
+    "h2": "margin:18px 0 8px;font-size:17px;font-weight:600;line-height:1.35;",
+    "h3": "margin:16px 0 6px;font-size:15px;font-weight:600;line-height:1.4;",
+    "h4": "margin:14px 0 6px;font-size:15px;font-weight:600;line-height:1.4;",
+    "p": "margin:0 0 12px;",
+    "ul": "margin:0 0 12px;padding-left:22px;",
+    "ol": "margin:0 0 12px;padding-left:22px;",
+    "li": "margin:4px 0;",
+    "hr": "border:0;border-top:1px solid #d0d7de;margin:18px 0;",
+    "blockquote": "margin:0 0 12px;padding:4px 0 4px 12px;border-left:3px solid #d0d7de;color:#59636e;",
+    "pre": (
+        "margin:0 0 12px;padding:12px 14px;background:rgba(127,127,127,0.1);border-radius:6px;"
+        "overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;"
+        "font-size:13px;line-height:1.45;"
+    ),
+    "code": (
+        "font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:0.9em;"
+        "background:rgba(127,127,127,0.12);padding:2px 5px;border-radius:4px;"
+    ),
+    "table": "border-collapse:collapse;margin:0 0 12px;font-size:14px;",
+    "th": "border:1px solid #d0d7de;padding:6px 10px;text-align:left;font-weight:600;",
+    "td": "border:1px solid #d0d7de;padding:6px 10px;text-align:left;",
+}
+
+
+class _EmailHTMLStyler(HTMLParser):
+    """Sanitize and add email-client-safe inline styles to an HTML fragment."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.out = []
+        self.in_pre = 0
+        self.skip_depth = 0
+
+    def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
+        if tag in _UNSAFE_HTML_TAGS:
+            self.skip_depth += 1
+            return
+        if self.skip_depth:
+            return
+        if tag == "pre":
+            self.in_pre += 1
+        clean_attrs = []
+        inline_style = ""
+        for key, value in attrs:
+            name = key.lower()
+            if name.startswith("on"):
+                continue
+            val = "" if value is None else str(value)
+            if name in {"href", "src"} and val.strip().lower().startswith(("javascript:", "vbscript:", "data:text/html")):
+                continue
+            if name == "style":
+                inline_style = val.strip()
+            else:
+                clean_attrs.append((name, val))
+        default_style = _EMAIL_TAG_STYLES.get(tag, "")
+        if tag == "code" and self.in_pre:
+            default_style = "font-family:inherit;font-size:inherit;background:none;padding:0;"
+        merged = f"{default_style}{inline_style}".strip()
+        if merged:
+            clean_attrs.append(("style", merged))
+        attr_str = "".join(f' {name}="{html.escape(val, quote=True)}"' for name, val in clean_attrs)
+        self.out.append(f"<{tag}{attr_str}>")
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        lowered = tag.lower()
+        if not self.skip_depth and lowered not in _VOID_HTML_TAGS:
+            self.out.append(f"</{lowered}>")
+
+    def handle_endtag(self, tag):
+        tag = tag.lower()
+        if tag in _UNSAFE_HTML_TAGS:
+            self.skip_depth = max(0, self.skip_depth - 1)
+            return
+        if self.skip_depth or tag in _VOID_HTML_TAGS:
+            return
+        if tag == "pre":
+            self.in_pre = max(0, self.in_pre - 1)
+        self.out.append(f"</{tag}>")
+
+    def handle_data(self, data):
+        if not self.skip_depth:
+            self.out.append(html.escape(data, quote=False))
+
+
+class _EmailTextExtractor(HTMLParser):
+    """Convert rendered email HTML into clean plain text without Markdown syntax."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+        self.list_stack = []
+        self.in_pre = False
+        self.skip_depth = 0
+        self.link_href = None
+        self.link_start = 0
+
+    def _newline(self, count=1):
+        text = "".join(self.parts)
+        trailing = len(text) - len(text.rstrip("\n"))
+        if trailing < count:
+            self.parts.append("\n" * (count - trailing))
+
+    def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
+        if tag in {"script", "style", "head"}:
+            self.skip_depth += 1
+            return
+        if self.skip_depth:
+            return
+        if tag in {"p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "table"}:
+            if self.parts:
+                self._newline(2)
+        elif tag == "br":
+            self.parts.append("\n")
+        elif tag == "hr":
+            if self.parts:
+                self._newline(2)
+        elif tag == "pre":
+            if self.parts:
+                self._newline(2)
+            self.in_pre = True
+        elif tag in {"ul", "ol"}:
+            if self.parts:
+                self._newline(1 if self.list_stack else 2)
+            self.list_stack.append([tag, 0])
+        elif tag == "li":
+            self._newline(1)
+            indent = "  " * max(0, len(self.list_stack) - 1)
+            if self.list_stack and self.list_stack[-1][0] == "ol":
+                self.list_stack[-1][1] += 1
+                self.parts.append(f"{indent}{self.list_stack[-1][1]}. ")
+            else:
+                self.parts.append(f"{indent}• ")
+        elif tag == "tr":
+            if self.parts:
+                self._newline(1)
+        elif tag in {"td", "th"}:
+            if self.parts and not self.parts[-1].endswith(("\n", " | ")):
+                self.parts.append(" | ")
+        elif tag == "a":
+            self.link_href = (dict(attrs).get("href") or "").strip()
+            self.link_start = len(self.parts)
+
+    def handle_endtag(self, tag):
+        tag = tag.lower()
+        if tag in {"script", "style", "head"}:
+            self.skip_depth = max(0, self.skip_depth - 1)
+            return
+        if self.skip_depth:
+            return
+        if tag == "pre":
+            self.in_pre = False
+            self._newline(2)
+        elif tag in {"p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "table"}:
+            self._newline(2)
+        elif tag in {"ul", "ol"}:
+            if self.list_stack:
+                self.list_stack.pop()
+            self._newline(2 if not self.list_stack else 1)
+        elif tag == "a":
+            href = self.link_href
+            self.link_href = None
+            if href and href.startswith(("http://", "https://", "mailto:")):
+                label = "".join(self.parts[self.link_start:]).strip()
+                if not label:
+                    self.parts.append(href)
+                elif href not in label:
+                    self.parts.append(f" ({href})")
+
+    def handle_data(self, data):
+        if self.skip_depth:
+            return
+        if self.in_pre:
+            self.parts.append(data)
+            return
+        cleaned = re.sub(r"[ \t\r\n]+", " ", data)
+        if cleaned == " " and (not self.parts or self.parts[-1].endswith(("\n", " "))):
+            return
+        self.parts.append(cleaned)
+
+
+def _replace_bare_autolinks(raw_html):
+    def _sub(match):
+        if match.group(2):
+            url = match.group(2)
+            escaped = html.escape(url, quote=True)
+            return f'<a href="{escaped}">{html.escape(url)}</a>'
+        return match.group(0)
+
+    return _BARE_AUTOLINK_RE.sub(_sub, raw_html)
+
+
+def _wrap_email_html(fragment):
+    styler = _EmailHTMLStyler()
+    styler.feed(fragment)
+    styler.close()
+    styled = "".join(styler.out).strip()
+    return (
+        "<!doctype html>\n"
+        "<html>\n"
+        '<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>\n'
+        "<body style=\"margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;"
+        'font-size:15px;line-height:1.55;">\n'
+        '<div style="max-width:680px;margin:0 auto;padding:16px 20px;">\n'
+        f"{styled}\n"
+        "</div>\n"
+        "</body>\n"
+        "</html>"
+    )
+
+
+def _html_to_text(raw_html):
+    extractor = _EmailTextExtractor()
+    extractor.feed(raw_html)
+    extractor.close()
+    text = "".join(extractor.parts)
+    text = re.sub(r"[ \t]+\n", "\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+
+
+def format_email_bodies(body, *, html_body=None):
+    """Return (plain_text, full_html) for an outbound email, converting Markdown if present."""
+    if html_body is not None:
+        fragment = _replace_bare_autolinks(str(html_body))
+    else:
+        raw = str(body or "").strip()
+        if _HTML_FRAGMENT_RE.search(raw):
+            fragment = _replace_bare_autolinks(raw)
+        else:
+            fragment = _EMAIL_MD(raw)
+    full_html = _wrap_email_html(fragment)
+    plain_text = _html_to_text(full_html)
+    return plain_text, full_html
 
 
 def _parse_iso_timestamp(raw):
@@ -505,12 +761,13 @@ class MailClient:
             self.config_path.unlink()
         return self.status()
 
-    def _send_sync(self, subject, body_text, *, thread_id="", in_reply_to="", references="", attachments=()):
+    def _send_sync(self, subject, body, *, html_body=None, thread_id="", in_reply_to="", references="", attachments=()):
         creds = self._credentials()
         ctx = self._resolve_context(creds["email"], creds["password"])
         sender_domain = creds["email"].rsplit("@", 1)[1]
         bare_id = f"symphony-{uuid4().hex}@{sender_domain}"
         rfc_id = f"<{bare_id}>"
+        text_body, rendered_html = format_email_bodies(body, html_body=html_body)
         email_obj = {
             "mailboxIds": {ctx["drafts_id"]: True},
             "from": [{"name": "Symphony", "email": creds["email"]}],
@@ -518,8 +775,12 @@ class MailClient:
             "subject": subject,
             "messageId": [bare_id],
             f"header:{SYMPHONY_ORIGIN_HEADER}:asText": SYMPHONY_ORIGIN_VALUE,
-            "bodyValues": {"body": {"value": body_text, "isEncodingProblem": False, "isTruncated": False}},
-            "textBody": [{"partId": "body", "type": "text/plain"}],
+            "bodyValues": {
+                "text": {"value": text_body, "isEncodingProblem": False, "isTruncated": False},
+                "html": {"value": rendered_html, "isEncodingProblem": False, "isTruncated": False},
+            },
+            "textBody": [{"partId": "text", "type": "text/plain"}],
+            "htmlBody": [{"partId": "html", "type": "text/html"}],
         }
         uploaded = []
         for filename, content_type, raw_bytes in attachments or ():
@@ -583,10 +844,10 @@ class MailClient:
             "to": creds["recipient"],
         }
 
-    async def send(self, subject, body_text, *, thread_id="", in_reply_to="", references="", attachments=()):
+    async def send(self, subject, body, *, html_body=None, thread_id="", in_reply_to="", references="", attachments=()):
         return await asyncio.to_thread(
-            self._send_sync, subject, body_text,
-            thread_id=thread_id, in_reply_to=in_reply_to, references=references, attachments=attachments,
+            self._send_sync, subject, body,
+            html_body=html_body, thread_id=thread_id, in_reply_to=in_reply_to, references=references, attachments=attachments,
         )
 
     def _find_reply_sync(self, thread_id, *, after_message_id="", subject="", after_ts=0.0):
@@ -715,12 +976,12 @@ def build_idle_nudge_prompt(issue, repo, *, age_days, stale_days, allow_autofix,
 
 How to handle it:
 1. Clear, well-scoped issue ({'eligible for auto-dispatch' if can_autofix else 'NOT eligible for auto-dispatch on this issue'}): Kian already created this Linear issue because he wants it built—just make sensible defaults yourself and ship it! NEVER email Kian to bikeshed minor naming, copy, or trivial defaults, and NEVER email just to ask "Reply 'go' to start". Save a crisp `## Proposed Plan` with `symphony.set_plan` (pass `preview=True` for visual/UI work so Symphony emails him the walkthrough before merging) and move it directly to `Todo` with `symphony.set_issue_state` so a worker executes it. Never auto-dispatch billing, credentials, security, destructive/irreversible changes, or genuinely ambiguous work.
-2. Genuinely blocked on ONE high-impact product, cost, security, or UX decision ({'Email ready' if mail_ready else 'Email not configured'}): ONLY email if picking the wrong option would waste substantial work or break Kian's expectations—never invent nitpick questions. Call `symphony.send_email` with `repo="{repo}"`, `issue_id="{issue.get('identifier')}"`, subject starting with `[{project_name} · {issue.get('identifier')}]`. Write in plain everyday English (assume Kian does NOT know the code—no file paths, env vars, CLI flags, model IDs, or backticks). Format:
+2. Genuinely blocked on ONE high-impact product, cost, security, or UX decision ({'Email ready' if mail_ready else 'Email not configured'}): ONLY email if picking the wrong option would waste substantial work or break Kian's expectations—never invent nitpick questions. Call `symphony.send_email` with `repo="{repo}"`, `issue_id="{issue.get('identifier')}"`, subject starting with `[{project_name} · {issue.get('identifier')}]`. Write in plain everyday English (assume Kian does NOT know the code—no file paths, env vars, CLI flags, or model IDs). Format `body` as clean HTML (`<p>`, `<strong>`, `<ol>`/`<ul>`/`<li>`, `<hr>`, `<a href="...">`)—never raw Markdown syntax (`**bold**`, backticks, `---`, `##`, or `<url>` angle brackets):
    - Top section: keep it short and scannable—what matters, one simple question with numbered options, a brief recommendation, and how to reply. If this is visual/UI work (or already has the `Preview` label) and should run as a Preview task, mention that clearly right at the top (e.g. "Preview task — I'll email you walkthrough screenshots and video to approve before merging.") so Kian knows upfront and can opt out if he wants.
-   - Below a `---` divider, a `Context` section with: Project ({project_name}), Issue ({issue.get('identifier')} — title), Link ({issue.get('url') or ''}), and a brief plain-English explanation of what the app/issue is trying to do and the background Kian needs to answer.
-3. Genuinely underspecified / vague (missing what Kian actually wants, {'eligible to email a plan' if can_plan_email else f'too young ({age_days:.1f}d < {stale_days}d) or Email not configured'}): ONLY use this when the issue truly lacks enough intent to build—never for clear tickets. Inspect the repo, propose concrete direction, and call `symphony.send_email` with `repo="{repo}"`, `issue_id="{issue.get('identifier')}"`, subject starting with `[{project_name} · {issue.get('identifier')}]`. Write in plain everyday English (no file paths or code jargon). Format:
+   - Below an `<hr>` divider, a `Context` section with: Project ({project_name}), Issue ({issue.get('identifier')} — title), clickable Link (<a href="{issue.get('url') or ''}">...</a>), and a brief plain-English explanation of what the app/issue is trying to do and the background Kian needs to answer.
+3. Genuinely underspecified / vague (missing what Kian actually wants, {'eligible to email a plan' if can_plan_email else f'too young ({age_days:.1f}d < {stale_days}d) or Email not configured'}): ONLY use this when the issue truly lacks enough intent to build—never for clear tickets. Inspect the repo, propose concrete direction, and call `symphony.send_email` with `repo="{repo}"`, `issue_id="{issue.get('identifier')}"`, subject starting with `[{project_name} · {issue.get('identifier')}]`. Write in plain everyday English (no file paths or code jargon) and format `body` as clean HTML (`<p>`, `<strong>`, `<ol>`/`<ul>`/`<li>`, `<hr>`, `<a href="...">`)—never raw Markdown syntax:
    - Top section: keep it short and scannable—if visual/UI work, state right at the top that it's a Preview task ("Preview task — I'll email you a walkthrough video and screenshots to approve before anything merges."), then briefly explain the proposed direction and ask what Kian wants adjusted or confirmed.
-   - Below a `---` divider, a `Context` section with: Project ({project_name}), Issue ({issue.get('identifier')} — title), Link ({issue.get('url') or ''}), and a brief plain-English explanation of what the app/issue is about and why this direction makes sense.
+   - Below an `<hr>` divider, a `Context` section with: Project ({project_name}), Issue ({issue.get('identifier')} — title), clickable Link (<a href="{issue.get('url') or ''}">...</a>), and a brief plain-English explanation of what the app/issue is about and why this direction makes sense.
 4. Otherwise (blocked on humans/hardware/secrets, or genuinely vague and younger than {stale_days} days): leave it in Backlog and briefly note why in chat."""
 
 
@@ -1270,21 +1531,22 @@ class BacklogGardener:
                     else "the preview screenshots" if has_frames
                     else "the preview"
                 )
-                lines = [
-                    f"Preview is ready for {issue_id} ({title}).",
-                    "",
-                    f"I attached {media_desc} so you can review how it looks before anything merges to main.",
-                    "",
-                    "Reply with:",
-                    '- "approve" to merge to main',
-                    '- "discard" to cancel',
-                    "- or any changes you want me to make",
+                html_parts = [
+                    f"<p>Preview is ready for <strong>{html.escape(issue_id)}</strong> ({html.escape(title)}).</p>",
+                    f"<p>I attached {html.escape(media_desc)} so you can review how it looks before anything merges to main.</p>",
+                    "<p>Reply with:</p>",
+                    "<ul>"
+                    '<li><strong>"approve"</strong> to merge to main</li>'
+                    '<li><strong>"discard"</strong> to cancel</li>'
+                    "<li>or any changes you want me to make</li>"
+                    "</ul>",
                 ]
                 if url:
-                    lines.extend(["", f"Linear: {url}"])
+                    safe_url = html.escape(url, quote=True)
+                    html_parts.append(f'<p><strong>Linear:</strong> <a href="{safe_url}">{html.escape(url)}</a></p>')
                 sent = await self.mail.send(
                     subject,
-                    "\n".join(lines),
+                    "".join(html_parts),
                     thread_id=send_thread_id,
                     in_reply_to=send_in_reply_to,
                     attachments=attachments,
@@ -1372,28 +1634,40 @@ class BacklogGardener:
             subject = f"[{project_name} · {issue_id}] Research results: {title}"[:200]
             send_thread_id = ""
             send_in_reply_to = ""
-        header = [f"Research completed for {issue_id}: {title} ({tier_label})."]
+        meta_items = []
         if url:
-            header.append(f"Linear: {url}")
+            safe_url = html.escape(url, quote=True)
+            meta_items.append(f'<li><strong>Linear:</strong> <a href="{safe_url}">{html.escape(url)}</a></li>')
         if target_repo:
             for rel, _ in docs:
                 if rel != "notes.md":
-                    header.append(f"Saved doc: https://github.com/{target_repo}/blob/main/{rel}")
+                    doc_url = f"https://github.com/{target_repo}/blob/main/{rel}"
+                    meta_items.append(
+                        f'<li><strong>Saved doc:</strong> <a href="{html.escape(doc_url, quote=True)}">{html.escape(rel)}</a></li>'
+                    )
             if revision:
-                header.append(f"Commit: https://github.com/{target_repo}/commit/{revision}")
-        sections = ["\n".join(header)]
+                commit_url = f"https://github.com/{target_repo}/commit/{revision}"
+                meta_items.append(
+                    f'<li><strong>Commit:</strong> <a href="{html.escape(commit_url, quote=True)}">{html.escape(revision[:12])}</a></li>'
+                )
+        sections = [
+            f"<p>Research completed for <strong>{html.escape(issue_id)}</strong>: {html.escape(title)} ({html.escape(tier_label)}).</p>"
+        ]
+        if meta_items:
+            sections.append(f"<ul>{''.join(meta_items)}</ul>")
         remaining = RESEARCH_EMAIL_MAX_CHARS
         for rel, content in docs:
             if remaining <= 0:
                 break
             chunk = content[:remaining]
-            if len(content) > remaining:
-                chunk += "\n\n... (truncated — see saved doc link above for full text)"
-            sections.append(f"---\n\n{rel}\n\n{chunk}")
+            truncated = len(content) > remaining
+            sections.append(f"<hr><h2>{html.escape(rel)}</h2>{_EMAIL_MD(chunk)}")
+            if truncated:
+                sections.append("<p><em>... (truncated — see saved doc link above for full text)</em></p>")
             remaining -= len(chunk)
         await self.mail.send(
             subject,
-            "\n\n".join(sections),
+            "".join(sections),
             thread_id=send_thread_id,
             in_reply_to=send_in_reply_to,
         )

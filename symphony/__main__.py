@@ -1327,7 +1327,7 @@ class Symphony:
         elif action == "test_mail":
             await self.gardener.mail.send(
                 "[Symphony] Mail connection test",
-                "Symphony klever.lol Mail integration is connected and ready for idle Backlog triage.",
+                "<p>Symphony klever.lol Mail integration is connected and ready for idle Backlog triage.</p>",
             )
         elif action == "set_gardener_settings":
             allowed = {
