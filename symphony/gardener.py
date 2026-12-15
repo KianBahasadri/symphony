@@ -190,6 +190,16 @@ def _bare_msg_id(raw):
     return str(raw or "").strip().strip("<>").strip()
 
 
+def _normalize_subject(subject):
+    text = str(subject or "").strip()
+    while True:
+        updated = re.sub(r"^(?:(?:re|fwd|fw)\s*:\s*)+", "", text, flags=re.I).strip()
+        if updated == text:
+            break
+        text = updated
+    return re.sub(r"\s+", " ", text).lower()
+
+
 def _sniff_image_type(raw):
     if raw.startswith(b"\x89PNG\r\n\x1a\n"):
         return "image/png", "png"
@@ -561,7 +571,7 @@ class MailClient:
             thread_id=thread_id, in_reply_to=in_reply_to, references=references, attachments=attachments,
         )
 
-    def _find_reply_sync(self, thread_id, *, after_message_id=""):
+    def _find_reply_sync(self, thread_id, *, after_message_id="", subject="", after_ts=0.0):
         creds = self._credentials()
         ctx = self._resolve_context(creds["email"], creds["password"])
         responses = self._jmap_call(
@@ -597,6 +607,7 @@ class MailClient:
 
         thread_bare = _bare_msg_id(thread_id)
         anchor_bare = _bare_msg_id(after_message_id)
+        norm_subject = _normalize_subject(subject)
         allowed_senders = {creds["recipient"].lower()}
         local_domain = creds["email"].rsplit("@", 1)[1].lower()
 
@@ -613,11 +624,12 @@ class MailClient:
                 for item in (msg.get(field) or [])
                 if _bare_msg_id(item)
             }
-            if anchor_bare:
-                if anchor_bare not in refs:
+            ref_match = (anchor_bare in refs) if anchor_bare else (bool(thread_bare) and thread_bare in refs)
+            if not ref_match:
+                msg_ts = _parse_iso_timestamp(msg.get("receivedAt")) or 0.0
+                subj_match = bool(norm_subject) and _normalize_subject(msg.get("subject")) == norm_subject
+                if not (subj_match and msg_ts > float(after_ts or 0.0)):
                     continue
-            elif thread_bare and thread_bare not in refs:
-                continue
             verified_from = verify_reply_sender(
                 msg, allowed_senders=allowed_senders, local_domain=local_domain, authserv_id=self.authserv_id,
             )
@@ -648,11 +660,15 @@ class MailClient:
                 "from": verified_from,
                 "body": body[:8000],
                 "images": images,
+                "receivedAt": str(msg.get("receivedAt") or ""),
             }
         return None
 
-    async def find_reply(self, thread_id, *, after_message_id=""):
-        return await asyncio.to_thread(self._find_reply_sync, thread_id, after_message_id=after_message_id)
+    async def find_reply(self, thread_id, *, after_message_id="", subject="", after_ts=0.0):
+        return await asyncio.to_thread(
+            self._find_reply_sync, thread_id,
+            after_message_id=after_message_id, subject=subject, after_ts=after_ts,
+        )
 
 
 def build_idle_nudge_prompt(issue, repo, *, age_days, stale_days, allow_autofix, mail_ready):
@@ -958,6 +974,8 @@ class BacklogGardener:
 
         sent = await self.mail.send(subject, body, thread_id=thread_id, in_reply_to=in_reply_to)
         now = time.time()
+        if existing:
+            now = max(now, float(existing["updated"] or 0.0) + 1.0)
         with self.runner.db:
             self.runner.db.execute(
                 """INSERT INTO email_threads (
@@ -1113,7 +1131,12 @@ class BacklogGardener:
                                 )
                             await self._sync_awaiting_label(issue_id, False, live=live)
                             continue
-                    reply = await self.mail.find_reply(thread_id, after_message_id=row["last_message_id"])
+                    reply = await self.mail.find_reply(
+                        thread_id,
+                        after_message_id=row["last_message_id"],
+                        subject=row["subject"],
+                        after_ts=row["updated"],
+                    )
                     if not reply:
                         if issue_id and live and not has_label(live, AWAITING_REPLY_LABEL):
                             await self._sync_awaiting_label(issue_id, True, live=live)
@@ -1123,10 +1146,12 @@ class BacklogGardener:
                     if not allowed:
                         self.last_error = quota_reason
                         break
+                    reply_ts = _parse_iso_timestamp(reply.get("receivedAt")) or 0.0
+                    updated_ts = max(time.time(), reply_ts)
                     with self.runner.db:
                         self.runner.db.execute(
                             "UPDATE email_threads SET last_message_id=?, rfc_message_id=?, active=0, updated=? WHERE thread_id=?",
-                            (reply["messageId"], reply.get("rfcMessageId") or row["rfc_message_id"], time.time(), thread_id),
+                            (reply["messageId"], reply.get("rfcMessageId") or row["rfc_message_id"], updated_ts, thread_id),
                         )
                     if issue_id:
                         await self._sync_awaiting_label(issue_id, False, live=live)
@@ -1185,7 +1210,7 @@ class BacklogGardener:
         if not self.mail.configured():
             return False
         email_rows = self.runner.rows(
-            "SELECT thread_id, repo, subject, rfc_message_id FROM email_threads WHERE issue=? ORDER BY updated DESC LIMIT 1",
+            "SELECT thread_id, repo, subject, rfc_message_id, updated FROM email_threads WHERE issue=? ORDER BY updated DESC LIMIT 1",
             (issue_id,),
         )
         nudge_rows = [] if email_rows else self.runner.rows(
@@ -1247,6 +1272,8 @@ class BacklogGardener:
                     attachments=attachments,
                 )
                 now = time.time()
+                if thread:
+                    now = max(now, float(thread["updated"] or 0.0) + 1.0)
                 with self.runner.db:
                     self.runner.db.execute(
                         """INSERT INTO email_threads (

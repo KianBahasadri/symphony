@@ -160,7 +160,7 @@ class FakeMail:
         self.sent.append(entry)
         return entry
 
-    async def find_reply(self, thread_id, *, after_message_id=""):
+    async def find_reply(self, thread_id, *, after_message_id="", subject="", after_ts=0.0):
         reply = self.replies.get(thread_id)
         if reply and reply.get("messageId") != after_message_id:
             return reply
@@ -336,6 +336,38 @@ class MailClientTests(unittest.IsolatedAsyncioTestCase):
             reply2 = await self.client.find_reply(root_tid, after_message_id=sent2["id"])
             self.assertEqual(reply2["messageId"], "<human-2@mail.gmail.com>")
             self.assertEqual(reply2["body"], "Ship it!")
+
+            # Resend / Amazon SES rewrites outbound Message-ID -> subject + receivedAt fallback still matches!
+            ses_sent = await self.client.send("[Clusterfork · KIAN-1406] Plan for skill", "Details")
+            sent_ts = time.time() - 60
+            inbox.append({
+                "id": "in-ses-reply",
+                "messageId": ["human-ses-1@mail.gmail.com"],
+                "inReplyTo": ["010001a2763a46c8-rewritten@email.amazonses.com"],
+                "references": ["010001a2763a46c8-rewritten@email.amazonses.com"],
+                "from": [{"email": "kianbahasadri@gmail.com"}],
+                "subject": "Re: [Clusterfork · KIAN-1406] Plan for skill",
+                "receivedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                "header:Authentication-Results:all": [" mail.klever.lol; dkim=pass header.d=gmail.com"],
+                "header:Received:all": [" from bridge.klever.lol by mail.klever.lol"],
+                "textBody": [{"partId": "0"}],
+                "bodyValues": {"0": {"value": "Looks good!"}},
+            })
+            ses_reply = await self.client.find_reply(
+                ses_sent["threadId"],
+                after_message_id=ses_sent["id"],
+                subject="[Clusterfork · KIAN-1406] Plan for skill",
+                after_ts=sent_ts,
+            )
+            self.assertIsNotNone(ses_reply)
+            self.assertEqual(ses_reply["body"], "Looks good!")
+            # Once after_ts advances past receivedAt, the same SES reply is NOT re-matched.
+            self.assertIsNone(await self.client.find_reply(
+                ses_sent["threadId"],
+                after_message_id=ses_sent["id"],
+                subject="[Clusterfork · KIAN-1406] Plan for skill",
+                after_ts=time.time() + 60,
+            ))
 
         # Internal @klever.lol sender accepted without bridge hop, rejected if spoofed through external bridge.
         self.assertEqual(
