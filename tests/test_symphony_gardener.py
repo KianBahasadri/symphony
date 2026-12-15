@@ -789,7 +789,7 @@ class IdleNudgeAndEmailTests(unittest.IsolatedAsyncioTestCase):
         # Second call is deduplicated.
         self.assertFalse(await self.app.gardener.notify_autonomous_completion("KIAN-250", repo=REPO))
 
-        # Issue that went through Gmail approval ALSO gets a Linear @ mention comment + Gmail thread reply.
+        # Issue that went through email approval ALSO gets a Linear @ mention comment (and NO extra completion email).
         emailed = self.linear.add_issue("KIAN-251", title="Emailed issue", labels=("Feature",), estimate=2)
         self.app.gardener._record_nudge("KIAN-251", REPO, emailed["updatedAt"])
         await self.app.tool("send_email", {
@@ -803,11 +803,7 @@ class IdleNudgeAndEmailTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.linear.comments[1][0], "lin-KIAN-251")
         self.assertIn("https://linear.app/kian/profiles/kian", self.linear.comments[1][1])
         self.assertIn("1234567890ab", self.linear.comments[1][1])
-        self.assertEqual(len(self.app.gardener.mail.sent), sent_before + 1)
-        completion_mail = self.app.gardener.mail.sent[-1]
-        self.assertEqual(completion_mail["subject"], "Re: Plan")
-        self.assertIn("KIAN-251", completion_mail["body"])
-        self.assertIn("1234567890ab", completion_mail["body"])
+        self.assertEqual(len(self.app.gardener.mail.sent), sent_before)
         # Second call is deduplicated.
         self.assertFalse(await self.app.gardener.notify_autonomous_completion("KIAN-251", repo=REPO))
 

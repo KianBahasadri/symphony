@@ -359,8 +359,8 @@ coordinator turn:
     skips non-auto-dispatchable issues instead of burning coordinator turns on issues it
     cannot email about. Whenever any idle-triaged issue ships—whether autonomously or after
     an email approval—Symphony posts a Linear comment mentioning the workspace owner's
-    Linear profile URL (`actor=app` OAuth triggers a native Linear notification) and, if an
-    email thread existed, replies once on that thread to confirm it shipped.
+    Linear profile URL (`actor=app` OAuth triggers a native Linear notification) without
+    sending an extra completion email.
   - **Linear OAuth (`client_credentials`):** When `LINEAR_OAUTH_CLIENT_ID` and
     `LINEAR_OAUTH_CLIENT_SECRET` are set in `secret/symphony-api` (via
     `set-linear-oauth.sh`), Symphony automatically mints and renews 30-day `lin_oauth_`
